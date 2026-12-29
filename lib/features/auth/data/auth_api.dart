@@ -11,10 +11,15 @@ abstract interface class AuthGateway {
 
   Future<SelectedUnitResult> selectUnit({
     required String temporaryToken,
+    required String? refreshToken,
     required UnitAccess access,
   });
 
-  Future<void> logout(String accessToken);
+  /// Pide otro token de acceso. Si el servidor ya no acepta [refreshToken],
+  /// lanza un [AuthException] con `isRejected`.
+  Future<SessionTokens> refresh(String refreshToken);
+
+  Future<void> logout(String accessToken, {String? refreshToken});
 }
 
 class AuthApi implements AuthGateway {
@@ -33,11 +38,19 @@ class AuthApi implements AuthGateway {
     required String email,
     required String password,
   }) async {
-    final response = await _post(
+    final (response, refreshToken) = await _post(
       '/auth/login',
       body: {'email': email, 'password': password},
     );
-    final result = LoginResult.fromJson(response);
+    final LoginResult result;
+    try {
+      result = LoginResult.fromJson(response, refreshToken: refreshToken);
+    } on TypeError {
+      _debugLog('POST /auth/login: formato de acceso inesperado');
+      throw const AuthException(
+        'El servidor devolvió datos de acceso inválidos.',
+      );
+    }
     if (result.accessToken.isEmpty) {
       throw const AuthException('El servidor no devolvió un token de acceso.');
     }
@@ -47,14 +60,19 @@ class AuthApi implements AuthGateway {
   @override
   Future<SelectedUnitResult> selectUnit({
     required String temporaryToken,
+    required String? refreshToken,
     required UnitAccess access,
   }) async {
-    final response = await _post(
+    final (response, renewed) = await _post(
       '/auth/select-unit/',
       token: temporaryToken,
+      refreshToken: refreshToken,
       body: {'unit_code': access.unitCode, 'role_code': access.roleCode},
     );
-    final result = SelectedUnitResult.fromJson(response);
+    final result = SelectedUnitResult.fromJson(
+      response,
+      refreshToken: renewed ?? refreshToken,
+    );
     if (result.accessToken.isEmpty) {
       throw const AuthException('No se pudo activar el espacio de trabajo.');
     }
@@ -62,14 +80,35 @@ class AuthApi implements AuthGateway {
   }
 
   @override
-  Future<void> logout(String accessToken) async {
-    await _post('/auth/logout', token: accessToken, body: const {});
+  Future<SessionTokens> refresh(String refreshToken) async {
+    final (response, renewed) = await _post(
+      '/auth/refresh',
+      refreshToken: refreshToken,
+      body: const {},
+    );
+    final accessToken = response['access_token'];
+    if (accessToken is! String || accessToken.isEmpty) {
+      throw const AuthException('No se pudo renovar la sesión.');
+    }
+    return (accessToken: accessToken, refreshToken: renewed);
   }
 
-  Future<Map<String, dynamic>> _post(
+  @override
+  Future<void> logout(String accessToken, {String? refreshToken}) async {
+    await _post(
+      '/auth/logout',
+      token: accessToken,
+      refreshToken: refreshToken,
+      body: const {},
+    );
+  }
+
+  /// Respuesta y token de renovación, que el servidor maneja como cookie.
+  Future<(Map<String, dynamic>, String?)> _post(
     String path, {
     required Map<String, dynamic> body,
     String? token,
+    String? refreshToken,
   }) async {
     try {
       final response = await _client
@@ -79,26 +118,25 @@ class AuthApi implements AuthGateway {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
               if (token != null) 'Authorization': 'Bearer $token',
+              if (refreshToken != null) 'Cookie': 'refresh_token=$refreshToken',
             },
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 20));
 
-      final decoded = response.body.isEmpty
+      final decoded = response.bodyBytes.isEmpty
           ? <String, dynamic>{}
           : jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
 
       _debugLog('POST $path -> HTTP ${response.statusCode}');
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final message =
-            decoded['detail'] as String? ??
-            decoded['error'] as String? ??
-            'No fue posible completar la solicitud.';
-        _debugLog('POST $path rechazado: $message');
-        throw AuthException(message);
+        throw AuthException(
+          _errorMessage(decoded),
+          isRejected: response.statusCode == 401,
+        );
       }
-      return decoded;
+      return (decoded, _refreshCookie(response));
     } on AuthException {
       rethrow;
     } on FormatException {
@@ -111,15 +149,39 @@ class AuthApi implements AuthGateway {
     }
   }
 
+  static String? _refreshCookie(http.Response response) => RegExp(
+    r'(?:^|[,\s])refresh_token=([^;,\s]+)',
+  ).firstMatch(response.headers['set-cookie'] ?? '')?[1];
+
+  String _errorMessage(Map<String, dynamic> response) {
+    for (final key in [
+      'detail',
+      'error',
+      'non_field_errors',
+      'email',
+      'password',
+    ]) {
+      final value = response[key];
+      final messages = value is List ? value : [value];
+      for (final message in messages.whereType<String>()) {
+        if (message.trim().isNotEmpty) return message.trim();
+      }
+    }
+    return 'No fue posible completar la solicitud.';
+  }
+
   void _debugLog(String message) {
     if (kDebugMode) debugPrint('[Mercurius/Auth] $message');
   }
 }
 
 class AuthException implements Exception {
-  const AuthException(this.message);
+  const AuthException(this.message, {this.isRejected = false});
 
   final String message;
+
+  /// El servidor respondió que la sesión no es válida.
+  final bool isRejected;
 
   @override
   String toString() => message;

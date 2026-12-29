@@ -1,3 +1,6 @@
+import 'special_event.dart';
+import 'visit_details.dart';
+
 class MedicalVisit {
   const MedicalVisit({
     required this.id,
@@ -8,6 +11,9 @@ class MedicalVisit {
     required this.plannedEnd,
     this.clinicName,
     this.specialtyName,
+    this.event,
+    this.reopenedUntil,
+    this.doctorChange,
     this.notes,
     this.trackingSummary,
   });
@@ -18,20 +24,27 @@ class MedicalVisit {
     final clinic = json['clinic'];
     final specialty = json['specialty'];
     final isSpecial = json['is_special_event'] as bool? ?? false;
+    final summary = json['event_summary'];
+    final eventType = summary is Map ? _text(summary['event']) : null;
 
     return MedicalVisit(
       id: _asInt(json['id']),
       doctorName: isSpecial
-          ? _text(json['special_event_name']) ?? 'Evento especial'
+          ? _text(json['special_event_name']) ?? eventType ?? 'Evento especial'
           : _personName(doctor) ?? 'Médico sin nombre',
       visitorName: _personName(user) ?? '',
       clinicName: _entityName(clinic),
       specialtyName: _entityName(specialty),
+      event: isSpecial ? SpecialEvent(typeName: eventType) : null,
       status: _text(json['status']) ?? 'Pendiente',
       plannedStart: DateTime.tryParse(
         json['start_date_plan']?.toString() ?? '',
       ),
       plannedEnd: DateTime.tryParse(json['end_date_plan']?.toString() ?? ''),
+      reopenedUntil: DateTime.tryParse(
+        json['reopened_until']?.toString() ?? '',
+      ),
+      doctorChange: DoctorChange.fromJson(json['doctor_change_summary']),
       notes: _text(json['notes']),
       trackingSummary: json['tracking_summary'] is Map<String, dynamic>
           ? TrackingSummary.fromJson(
@@ -42,10 +55,22 @@ class MedicalVisit {
   }
 
   final int id;
+
+  /// Médico de la visita, o el nombre del evento si es un evento especial.
   final String doctorName;
   final String visitorName;
   final String? clinicName;
   final String? specialtyName;
+
+  /// Solo en los eventos especiales, que no se marcan ni se reagendan.
+  final SpecialEvent? event;
+
+  /// Si el coordinador reabrió la visita, hasta cuándo. Mientras tanto no
+  /// aplican el horario ni los días laborales.
+  final DateTime? reopenedUntil;
+
+  /// Si el coordinador cambió el médico de esta visita.
+  final DoctorChange? doctorChange;
   final String status;
   final DateTime? plannedStart;
   final DateTime? plannedEnd;
@@ -53,17 +78,43 @@ class MedicalVisit {
   final TrackingSummary? trackingSummary;
 
   bool get canStart =>
-      status.toLowerCase() == 'pendiente' && trackingSummary == null;
+      event == null &&
+      status.toLowerCase() == 'pendiente' &&
+      trackingSummary == null;
 
-  MedicalVisit withTrackingSummary(TrackingSummary summary) => MedicalVisit(
+  bool get isMultiDay {
+    final start = plannedStart?.toLocal();
+    final end = plannedEnd?.toLocal();
+    return start != null &&
+        end != null &&
+        DateTime(start.year, start.month, start.day) !=
+            DateTime(end.year, end.month, end.day);
+  }
+
+  /// Si ocupa ese día. Los eventos de varios días salen en cada uno.
+  bool isOn(DateTime day) {
+    final start = plannedStart?.toLocal();
+    if (start == null) return false;
+    final end = plannedEnd?.toLocal() ?? start;
+    final next = DateTime(day.year, day.month, day.day + 1);
+    return start.isBefore(next) && (end.isAfter(day) || !start.isBefore(day));
+  }
+
+  /// Se puede reagendar sin haberla iniciado.
+  bool get canReschedule => canStart;
+
+  MedicalVisit completedWith(TrackingSummary summary) => MedicalVisit(
     id: id,
     doctorName: doctorName,
     visitorName: visitorName,
-    status: status,
+    status: 'Completada',
     plannedStart: plannedStart,
     plannedEnd: plannedEnd,
     clinicName: clinicName,
     specialtyName: specialtyName,
+    event: event,
+    reopenedUntil: reopenedUntil,
+    doctorChange: doctorChange,
     notes: notes,
     trackingSummary: summary,
   );

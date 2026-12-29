@@ -1,11 +1,11 @@
 {
-    "name": "Mercurius",
-    "short_name": "Mercurius",
+    "name": "Core Visit Point",
+    "short_name": "Core Visit Point",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0D4F7C",
+    "theme_color": "#0D4F7C",
+    "description": "Registro de inicio y fin de visitas médicas.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

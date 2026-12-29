@@ -73,6 +73,21 @@ class PendingTrackingSession {
   final GeoPoint startLocation;
 }
 
+/// Punto de salida con el que se cierra una marcación iniciada.
+class TrackingCheckOut {
+  const TrackingCheckOut({
+    required this.sessionUuid,
+    required this.pointUuid,
+    required this.capturedAt,
+    required this.location,
+  });
+
+  final String sessionUuid;
+  final String pointUuid;
+  final DateTime capturedAt;
+  final GeoPoint location;
+}
+
 class RescheduleRequest {
   const RescheduleRequest({
     required this.reason,

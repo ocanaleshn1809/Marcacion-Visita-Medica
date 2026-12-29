@@ -5,7 +5,10 @@ import 'package:http/http.dart' as http;
 
 import '../../../core/config/app_config.dart';
 import '../domain/medical_visit.dart';
+import '../domain/special_event.dart';
 import '../domain/tracking_models.dart';
+import '../domain/visit_details.dart';
+import '../domain/visit_evaluation.dart';
 import 'visit_api.dart';
 
 abstract interface class TrackingGateway {
@@ -34,14 +37,39 @@ abstract interface class TrackingGateway {
     required int visitId,
   });
 
+  /// Estado y nota actuales de la visita, y las opciones de efectividad.
+  Future<CompletionForm> getCompletionForm({
+    required String accessToken,
+    required int visitId,
+  });
+
+  Future<SpecialEventDetails> getEventDetails({
+    required String accessToken,
+    required int visitId,
+  });
+
+  /// Datos de contacto y de la clínica de una visita.
+  Future<VisitDetails> getVisitDetails({
+    required String accessToken,
+    required int visitId,
+  });
+
+  /// Completa la visita y cierra su marcación en la misma operación.
+  Future<void> completeVisit({
+    required String accessToken,
+    required int visitId,
+    required DateTime startedAt,
+    required DateTime finishedAt,
+    required TrackingCheckOut checkOut,
+    required VisitEvaluation evaluation,
+  });
+
+  /// [checkOut] solo va si la visita ya se había iniciado.
   Future<void> rescheduleVisit({
     required String accessToken,
     required int visitId,
-    required String sessionUuid,
-    required String pointUuid,
-    required DateTime capturedAt,
-    required GeoPoint location,
     required RescheduleRequest request,
+    TrackingCheckOut? checkOut,
   });
 }
 
@@ -128,46 +156,153 @@ class TrackingApi implements TrackingGateway {
   }
 
   @override
+  Future<CompletionForm> getCompletionForm({
+    required String accessToken,
+    required int visitId,
+  }) async {
+    final responses = await Future.wait([
+      _send('GET', '$_baseUrl/medical-visit/$visitId', accessToken),
+      _send('POST', '$_baseUrl/effectiveness', accessToken, const {}),
+      _send('POST', '$_baseUrl/events-medical-visit', accessToken, const {
+        'type': 'VISIT',
+      }),
+    ]);
+    final [visit, options, eventOptions] = responses;
+    final reasons = <EffectivenessReason>[];
+    for (final item in options['results'] as List<dynamic>? ?? const []) {
+      if (item case {
+        'id': final int id,
+        'name': final String name,
+        'type_effectiveness': {
+          'id': final int levelId,
+          'name_type': final String levelName,
+        },
+      }) {
+        reasons.add(
+          EffectivenessReason(
+            id: id,
+            name: name,
+            levelId: levelId,
+            levelName: levelName,
+          ),
+        );
+      }
+    }
+    final events = <int, String>{
+      for (final item in eventOptions['results'] as List<dynamic>? ?? const [])
+        if (item case {'id': final int id, 'event': final String name})
+          id: name,
+    };
+    if (reasons.isEmpty || events.isEmpty) {
+      throw const VisitException(
+        'No hay opciones para evaluar la visita. Avisa a tu coordinador.',
+      );
+    }
+    reasons.sort((a, b) => a.levelId.compareTo(b.levelId));
+    return CompletionForm(
+      visitStatus: visit['status']?.toString() ?? '',
+      currentNotes: visit['notes'] as String?,
+      reasons: reasons,
+      events: events,
+      eventId: switch (visit['event']) {
+        {'id': final int id} when events.containsKey(id) => id,
+        _ => null,
+      },
+    );
+  }
+
+  @override
+  Future<SpecialEventDetails> getEventDetails({
+    required String accessToken,
+    required int visitId,
+  }) async => SpecialEventDetails.fromJson(
+    await _send('GET', '$_baseUrl/medical-visit/$visitId', accessToken),
+  );
+
+  @override
+  Future<VisitDetails> getVisitDetails({
+    required String accessToken,
+    required int visitId,
+  }) async => VisitDetails.fromJson(
+    await _send('GET', '$_baseUrl/medical-visit/$visitId', accessToken),
+  );
+
+  @override
+  Future<void> completeVisit({
+    required String accessToken,
+    required int visitId,
+    required DateTime startedAt,
+    required DateTime finishedAt,
+    required TrackingCheckOut checkOut,
+    required VisitEvaluation evaluation,
+  }) async {
+    await _send(
+      'PATCH',
+      '$_baseUrl/medical-visit/update/$visitId',
+      accessToken,
+      {
+        'status': 'Completada',
+        'start_date_real': iso8601WithOffset(startedAt),
+        'end_date_real': iso8601WithOffset(finishedAt),
+        'event': evaluation.eventId,
+        'effectiveness': evaluation.reasonId,
+        'notes': evaluation.notes,
+        'doctor_evaluation': {
+          'rating': evaluation.rating,
+          'comments': evaluation.comments,
+        },
+        'tracking': _checkOutJson(checkOut),
+      },
+    );
+  }
+
+  @override
   Future<void> rescheduleVisit({
     required String accessToken,
     required int visitId,
-    required String sessionUuid,
-    required String pointUuid,
-    required DateTime capturedAt,
-    required GeoPoint location,
     required RescheduleRequest request,
+    TrackingCheckOut? checkOut,
   }) async {
     await _post('$_baseUrl/medical-visits/reschedule/$visitId', accessToken, {
       'rescheduled_reason': request.reason,
       'start_date_plan': iso8601WithOffset(request.plannedStart),
       'end_date_plan': iso8601WithOffset(request.plannedEnd),
-      'tracking': {
-        'session_uuid': sessionUuid,
-        'captured_at_device': iso8601WithOffset(capturedAt),
-        'location': location.toTrackingJson(pointUuid: pointUuid),
-      },
+      if (checkOut != null) 'tracking': _checkOutJson(checkOut),
     });
   }
+
+  Map<String, dynamic> _checkOutJson(TrackingCheckOut checkOut) => {
+    'session_uuid': checkOut.sessionUuid,
+    'captured_at_device': iso8601WithOffset(checkOut.capturedAt),
+    'location': checkOut.location.toTrackingJson(pointUuid: checkOut.pointUuid),
+  };
 
   Future<Map<String, dynamic>> _post(
     String url,
     String accessToken,
     Map<String, dynamic> body,
-  ) async {
+  ) => _send('POST', url, accessToken, body);
+
+  Future<Map<String, dynamic>> _send(
+    String method,
+    String url,
+    String accessToken, [
+    Map<String, dynamic>? body,
+  ]) async {
     try {
+      final request = http.Request(method, Uri.parse(url))
+        ..headers.addAll(_headers(accessToken));
+      if (body != null) request.body = jsonEncode(body);
       final response = await _client
-          .post(
-            Uri.parse(url),
-            headers: _headers(accessToken),
-            body: jsonEncode(body),
-          )
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 20));
-      _debugLog('POST ${Uri.parse(url).path} -> HTTP ${response.statusCode}');
+      _debugLog('$method ${request.url.path} -> HTTP ${response.statusCode}');
       return _decodeResponse(response);
     } on VisitException {
       rethrow;
     } catch (error) {
-      _debugLog('POST tracking sin respuesta: ${error.runtimeType}');
+      _debugLog('$method sin respuesta: ${error.runtimeType}');
       throw const VisitException(
         'No se pudo conectar con el servidor. Revisa tu conexión e intenta de nuevo.',
       );
@@ -181,6 +316,9 @@ class TrackingApi implements TrackingGateway {
   };
 
   Map<String, dynamic> _decodeResponse(http.Response response) {
+    if (response.statusCode == 401) {
+      throw const VisitException(sessionExpiredMessage);
+    }
     dynamic decoded;
     try {
       decoded = jsonDecode(utf8.decode(response.bodyBytes));
@@ -199,14 +337,29 @@ class TrackingApi implements TrackingGateway {
         );
       }
       throw VisitException(
-        error?.toString() ??
-            body['detail']?.toString() ??
-            (errors is Map && errors.isNotEmpty
-                ? errors.values.first.toString()
-                : 'No fue posible registrar el tracking.'),
+        _message(error) ??
+            _message(body['detail']) ??
+            _message(errors) ??
+            'No fue posible guardar los datos de la visita.',
       );
     }
     return body;
+  }
+
+  /// Primer texto legible del error. El servidor a veces lo manda dentro de
+  /// una lista o como «[ErrorDetail(string='…', code='invalid')]».
+  String? _message(dynamic value) {
+    if (value is Map) {
+      return value.isEmpty ? null : _message(value.values.first);
+    }
+    if (value is List) return value.isEmpty ? null : _message(value.first);
+    final text = value?.toString().trim() ?? '';
+    if (text.isEmpty) return null;
+    final detail = RegExp(
+      r"""ErrorDetail\(string=(['"])(.*?)\1, code=""",
+      dotAll: true,
+    ).firstMatch(text);
+    return detail?.group(2) ?? text;
   }
 
   bool _containsLocationError(dynamic value) {

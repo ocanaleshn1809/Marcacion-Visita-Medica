@@ -1,20 +1,37 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/flow_entrance.dart';
+import '../../../core/utils/format_dates.dart';
+import '../../../core/widgets/common.dart';
+import '../../auth/data/session_client.dart';
 import '../../auth/domain/session_identity.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../auth/presentation/session_expired_dialog.dart';
 import '../../visits/data/location_service.dart';
 import '../../visits/data/tracking_api.dart';
 import '../../visits/data/tracking_store.dart';
 import '../../visits/data/visit_api.dart';
 import '../../visits/domain/medical_visit.dart';
-import '../../visits/domain/tracking_models.dart';
+import '../../visits/presentation/day_selector.dart';
+import '../../visits/presentation/doctor_change_notice.dart';
+import '../../visits/presentation/event_details_dialog.dart';
+import '../../visits/presentation/finish_visit_dialog.dart';
+import '../../visits/presentation/reschedule_dialog.dart';
 import '../../visits/presentation/visit_controller.dart';
+import '../../visits/presentation/visit_details_dialog.dart';
+import '../../visits/presentation/visit_schedule.dart';
+import '../../visits/presentation/work_plan_card.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({super.key, required this.controller, this.visitController});
 
   final AuthController controller;
+
+  /// Solo para pruebas; la app crea el suyo.
+  final VisitController? visitController;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -22,43 +39,91 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   late final SessionIdentity _identity;
+  late final String? _profile;
   late final VisitController _visitController;
+
+  /// Visita que se está iniciando: solo su tarjeta muestra el avance.
+  int? _startingId;
+  final _scrollController = ScrollController();
+  late final Timer _clock;
+  bool _expiredShown = false;
 
   @override
   void initState() {
     super.initState();
     final session = widget.controller.session!;
+    final client = SessionClient(widget.controller);
     _identity = SessionIdentity.fromToken(session.accessToken);
-    _visitController = VisitController(
-      gateway: VisitApi(),
-      trackingGateway: TrackingApi(),
-      trackingStore: const SecureTrackingStore(),
-      locationGateway: DeviceLocationService(),
-      accessToken: session.accessToken,
-      userId: _identity.userId ?? -1,
-    )..loadToday();
+    _profile = session.profileLabel;
+    _visitController =
+        widget.visitController ??
+        VisitController(
+          gateway: VisitApi(client: client),
+          trackingGateway: TrackingApi(client: client),
+          trackingStore: const SecureTrackingStore(),
+          locationGateway: DeviceLocationService(),
+          accessToken: session.accessToken,
+          userId: _identity.userId ?? -1,
+        );
+    widget.controller.addListener(_onSessionChanged);
+    _visitController.loadVisits();
+    // El horario de visitas abre y cierra con la pantalla abierta.
+    _clock = Timer.periodic(const Duration(minutes: 1), (_) => setState(() {}));
   }
 
   @override
   void dispose() {
-    _visitController.dispose();
+    _clock.cancel();
+    widget.controller.removeListener(_onSessionChanged);
+    _scrollController.dispose();
+    if (widget.visitController == null) _visitController.dispose();
     super.dispose();
   }
 
+  void _onSessionChanged() {
+    if (!widget.controller.isSessionExpired || _expiredShown) return;
+    _expiredShown = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => SessionExpiredDialog(
+        onRetry: () {
+          // Cierra también la ventana que estuviera abierta debajo.
+          Navigator.popUntil(dialogContext, (route) => route.isFirst);
+          widget.controller.closeExpiredSession();
+        },
+      ),
+    );
+  }
+
   Future<void> _startVisit(MedicalVisit visit) async {
+    setState(() => _startingId = visit.id);
     final started = await _visitController.startVisit(visit);
     if (!mounted) return;
+    setState(() => _startingId = null);
     if (started) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Visita iniciada y ubicación registrada.'),
         ),
       );
+    } else if (_scrollController.hasClients) {
+      // El aviso sale arriba de la lista: se sube para que se vea.
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 320),
+        curve: FlowEntrance.curve,
+      );
     }
   }
 
   Future<void> _finishVisit() async {
-    final summary = await _visitController.finishVisit();
+    if (_visitController.activeVisit == null) return;
+    final summary = await showDialog<VisitSummary>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => FinishVisitDialog(controller: _visitController),
+    );
     if (!mounted || summary == null) return;
     await showDialog<void>(
       context: context,
@@ -69,34 +134,45 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _rescheduleVisit() async {
-    final active = _visitController.activeVisit;
-    if (active == null) return;
-    final request = await showDialog<RescheduleRequest>(
+  Future<void> _rescheduleVisit(MedicalVisit visit) async {
+    final newStart = await showDialog<DateTime>(
       context: context,
-      builder: (context) => _RescheduleDialog(visit: active.visit),
+      barrierDismissible: false,
+      builder: (context) =>
+          RescheduleDialog(controller: _visitController, visit: visit),
     );
-    if (request == null || !mounted) return;
-    final success = await _visitController.rescheduleActiveVisit(request);
-    if (!mounted || !success) return;
+    if (!mounted || newStart == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
-          'Visita reagendada para ${_dateTime(context, request.plannedStart)}.',
-        ),
+        content: Text('Visita reagendada para ${formatDateTime(newStart)}.'),
       ),
     );
-    await _visitController.loadToday();
+    _visitController.selectDay(newStart);
+    await _visitController.loadVisits();
   }
+
+  /// «Visitas de 08:00 a 21:00, lun a vie», según lo que tenga configurado.
+  String? get _schedule {
+    final limits = _visitController.limits;
+    final parts = [
+      if (limits.hoursLabel case final hours?) 'de $hours',
+      ?limits.daysLabel,
+    ];
+    return parts.isEmpty ? null : 'Visitas ${parts.join(', ')}';
+  }
+
+  Future<void> _showDetails(MedicalVisit visit) => showDialog<void>(
+    context: context,
+    builder: (context) => visit.event == null
+        ? VisitDetailsDialog(controller: _visitController, visit: visit)
+        : EventDetailsDialog(controller: _visitController, visit: visit),
+  );
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          'MERCURIUS',
-          style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 2),
-        ),
+        title: const BrandTitle(),
         actions: [
           IconButton(
             tooltip: 'Cerrar sesión',
@@ -105,149 +181,332 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      body: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFF0A1812), AppColors.black],
-          ),
-        ),
-        child: SafeArea(
-          top: false,
-          child: ListenableBuilder(
-            listenable: _visitController,
-            builder: (context, _) => RefreshIndicator(
-              onRefresh: _visitController.loadToday,
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(20, 22, 20, 12),
-                    sliver: SliverToBoxAdapter(
-                      child: _VisitorSelector(identity: _identity),
+      body: SafeArea(
+        top: false,
+        child: ListenableBuilder(
+          listenable: _visitController,
+          builder: (context, _) => RefreshIndicator(
+            onRefresh: _visitController.loadVisits,
+            child: CustomScrollView(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
+                  sliver: SliverToBoxAdapter(
+                    child: _UserCard(
+                      name: _identity.displayName,
+                      profile: _profile,
+                      schedule: _schedule,
                     ),
                   ),
-                  if (_visitController.errorMessage != null)
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                      sliver: SliverToBoxAdapter(
-                        child: _ErrorBanner(
-                          message: _visitController.errorMessage!,
-                          onRetry: _visitController.activeVisit == null
-                              ? _visitController.loadToday
-                              : null,
-                        ),
+                ),
+                if (_visitController.errorMessage case final message?)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                    sliver: SliverToBoxAdapter(
+                      child: ErrorNotice(
+                        message: message,
+                        actionLabel: _visitController.visits.isEmpty
+                            ? 'Reintentar'
+                            : 'Actualizar lista',
+                        onAction: _visitController.activeVisit == null
+                            ? _visitController.loadVisits
+                            : null,
                       ),
                     ),
-                  if (_visitController.activeVisit case final active?)
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                      sliver: SliverToBoxAdapter(
+                  ),
+                if (_visitController.activeVisit case final active?)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                    sliver: SliverToBoxAdapter(
+                      child: FlowEntrance(
+                        key: ValueKey(active.visit.id),
+                        duration: const Duration(milliseconds: 480),
+                        distance: 24,
                         child: _ActiveVisitCard(
                           active: active,
+                          limitLabel: _visitController.limits.endLabel,
+                          block: _visitController.completionBlock,
                           isBusy: _visitController.isCapturingLocation,
                           onFinish: _finishVisit,
-                          onReschedule: _rescheduleVisit,
-                        ),
-                      ),
-                    )
-                  else ...[
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
-                      sliver: SliverToBoxAdapter(
-                        child: _SectionHeader(
-                          count: _visitController.visits.length,
+                          onReschedule: () => _rescheduleVisit(active.visit),
+                          onShowDetails: () => _showDetails(active.visit),
                         ),
                       ),
                     ),
-                    if (_visitController.isLoading)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    else if (_visitController.visits.isEmpty)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyVisits(),
-                      )
-                    else
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-                        sliver: SliverList.separated(
-                          itemCount: _visitController.visits.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: 12),
-                          itemBuilder: (context, index) {
-                            final visit = _visitController.visits[index];
-                            return _VisitCard(
-                              visit: visit,
-                              isBusy: _visitController.isCapturingLocation,
-                              onStart: () => _startVisit(visit),
-                            );
-                          },
+                  )
+                else ...[
+                  if (_visitController.plan case final plan?)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                      sliver: SliverToBoxAdapter(
+                        child: WorkPlanCard(
+                          plan: plan,
+                          isWorkDay: plan.limits.isWorkDay(
+                            _visitController.now(),
+                          ),
                         ),
                       ),
-                  ],
+                    ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    sliver: SliverToBoxAdapter(
+                      child: DaySelector(
+                        days: _visitController.days,
+                        selected: _visitController.selectedDay,
+                        countOf: (day) => _visitController.visitsOn(day).length,
+                        onSelected: _visitController.isCapturingLocation
+                            ? null
+                            : _visitController.selectDay,
+                      ),
+                    ),
+                  ),
+                  ..._visitList(),
                 ],
-              ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
+
+  List<Widget> _visitList() {
+    final day = _visitController.selectedDay;
+    final isToday = _visitController.isTodaySelected;
+    final visits = _visitController.visitsOn(day);
+    if (_visitController.isLoading) {
+      return const [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 28),
+          sliver: SliverToBoxAdapter(child: VisitListSkeleton()),
+        ),
+      ];
+    }
+    if (visits.isEmpty) {
+      // Si la carga falló no se sabe si hay visitas: basta con el aviso.
+      if (_visitController.errorMessage != null) return const [];
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: EmptyState(
+            icon: Icons.event_available_outlined,
+            title: isToday
+                ? 'No tienes visitas ni eventos para hoy'
+                : 'No tienes visitas ni eventos para este día',
+            message: 'Desliza hacia abajo para actualizar.',
+          ),
+        ),
+      ];
+    }
+    final block = !isToday
+        ? null
+        : visits
+              .where((visit) => visit.canStart)
+              .map(_visitController.startBlock)
+              .nonNulls
+              .firstOrNull;
+    return [
+      if (block != null)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          sliver: SliverToBoxAdapter(child: InfoNotice(block)),
+        ),
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        sliver: SliverToBoxAdapter(
+          child: _SectionHeader(
+            title: isToday ? 'Agenda de hoy' : formatFullWeekdayDate(day),
+            events: visits.where((visit) => visit.event != null).length,
+            total: visits.length,
+          ),
+        ),
+      ),
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+        sliver: SliverList.separated(
+          itemCount: visits.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemBuilder: (context, index) {
+            final visit = visits[index];
+            return FlowEntrance(
+              key: ValueKey(visit.id),
+              delay: Duration(milliseconds: (index % 3) * 60),
+              child: _VisitCard(
+                visit: visit,
+                canStart:
+                    visit.canStart &&
+                    isToday &&
+                    _visitController.startBlock(visit) == null,
+                isStarting: _startingId == visit.id,
+                isBusy: _visitController.isCapturingLocation,
+                onStart: () => _startVisit(visit),
+                onReschedule: () => _rescheduleVisit(visit),
+                onShowDetails: () => _showDetails(visit),
+              ),
+            );
+          },
+        ),
+      ),
+    ];
+  }
 }
 
-class _VisitorSelector extends StatelessWidget {
-  const _VisitorSelector({required this.identity});
+/// Quién tiene la sesión abierta, con qué perfil y qué día es.
+class _UserCard extends StatelessWidget {
+  const _UserCard({
+    required this.name,
+    required this.profile,
+    required this.schedule,
+  });
 
-  final SessionIdentity identity;
+  final String name;
+  final String? profile;
+
+  /// Horario y días en que puede hacer visitas.
+  final String? schedule;
+
+  String get _initials => name
+      .split(RegExp(r'\s+'))
+      .where((word) => word.isNotEmpty)
+      .take(2)
+      .map((word) => word.characters.first.toUpperCase())
+      .join();
 
   @override
   Widget build(BuildContext context) {
-    return DropdownButtonFormField<String>(
-      initialValue: identity.displayName,
-      decoration: const InputDecoration(
-        labelText: 'Visitador',
-        prefixIcon: Icon(Icons.person_outline_rounded),
+    final colors = context.colors;
+    return SurfaceCard(
+      child: Row(
+        children: [
+          ExcludeSemantics(
+            child: CircleAvatar(
+              radius: 28,
+              backgroundColor: colors.brand,
+              child: Text(
+                _initials,
+                textScaler: TextScaler.noScaling,
+                style: const TextStyle(
+                  color: AppColors.onBrand,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Sesión iniciada como',
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                ),
+                Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.textStrong,
+                    fontSize: 20,
+                    height: 1.25,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if (profile case final profile?) ...[
+                  const SizedBox(height: 6),
+                  StatusPill(
+                    label: profile,
+                    tone: StatusTone.brand,
+                    icon: Icons.badge_outlined,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today_outlined,
+                      size: 16,
+                      color: colors.textSecondary,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        formatFullWeekdayDate(DateTime.now()),
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (schedule case final schedule?) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 16,
+                        color: colors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          schedule,
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
-      items: [
-        DropdownMenuItem(
-          value: identity.displayName,
-          child: Text(identity.displayName, overflow: TextOverflow.ellipsis),
-        ),
-      ],
-      onChanged: (_) {},
     );
   }
 }
 
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.count});
+  const _SectionHeader({
+    required this.title,
+    required this.total,
+    required this.events,
+  });
 
-  final int count;
+  final String title;
+  final int total;
+  final int events;
+
+  String get _summary {
+    final visits = total - events;
+    return [
+      if (visits > 0) visits == 1 ? '1 visita' : '$visits visitas',
+      if (events > 0) events == 1 ? '1 evento' : '$events eventos',
+    ].join(' · ');
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 6,
       children: [
-        Expanded(
-          child: Text(
-            'Visitas de hoy',
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-          ),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            color: AppColors.forest,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Text('$count programadas'),
-        ),
+        StatusPill(label: _summary, tone: StatusTone.count),
       ],
     );
   }
@@ -256,77 +515,94 @@ class _SectionHeader extends StatelessWidget {
 class _VisitCard extends StatelessWidget {
   const _VisitCard({
     required this.visit,
+    required this.canStart,
+    required this.isStarting,
     required this.isBusy,
     required this.onStart,
+    required this.onReschedule,
+    required this.onShowDetails,
   });
 
   final MedicalVisit visit;
+  final bool canStart;
+  final bool isStarting;
   final bool isBusy;
   final VoidCallback onStart;
+  final VoidCallback onReschedule;
+  final VoidCallback onShowDetails;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: AppColors.graphite.withValues(alpha: .9),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF22342B)),
-      ),
+    final recorded = _recordedRange(visit);
+    return SurfaceCard(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              const CircleAvatar(
-                backgroundColor: AppColors.forest,
-                foregroundColor: AppColors.mint,
-                child: Icon(Icons.medical_services_outlined),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      visit.doctorName,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      _plannedRange(context, visit),
-                      style: const TextStyle(color: AppColors.mint),
-                    ),
-                  ],
+              Text(
+                plannedRange(visit),
+                style: TextStyle(
+                  color: context.colors.textSecondary,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
-              _StatusChip(status: visit.status),
+              _VisitStatusPill(visit: visit),
             ],
           ),
+          const SizedBox(height: 8),
+          Text(
+            visit.doctorName,
+            style: TextStyle(
+              color: context.colors.textStrong,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (visit.event case final event?) ...[
+            const SizedBox(height: 10),
+            _DetailLine(
+              icon: Icons.event_note_outlined,
+              text: 'Evento: ${event.typeName ?? 'sin tipo'}',
+            ),
+          ],
           if (visit.clinicName case final clinic?) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             _DetailLine(icon: Icons.local_hospital_outlined, text: clinic),
           ],
           if (visit.specialtyName case final specialty?) ...[
-            const SizedBox(height: 8),
-            _DetailLine(icon: Icons.badge_outlined, text: specialty),
+            const SizedBox(height: 6),
+            _DetailLine(icon: Icons.medical_services_outlined, text: specialty),
           ],
-          const SizedBox(height: 18),
-          FilledButton.icon(
-            onPressed: visit.canStart && !isBusy ? onStart : null,
-            icon: isBusy
-                ? const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.play_arrow_rounded),
-            label: Text(
-              visit.canStart ? 'Iniciar visita' : 'Visita no disponible',
+          if (visit.doctorChange case final change? when visit.canStart) ...[
+            const SizedBox(height: 12),
+            DoctorChangeNotice(change),
+          ],
+          if (recorded != null) ...[
+            const SizedBox(height: 6),
+            _DetailLine(icon: Icons.timer_outlined, text: recorded),
+          ],
+          if (canStart) ...[
+            const SizedBox(height: 16),
+            PrimaryButton(
+              label: 'Iniciar visita',
+              icon: Icons.play_arrow_rounded,
+              busy: isStarting,
+              busyLabel: 'Registrando ubicación…',
+              onPressed: isBusy ? null : onStart,
             ),
+          ],
+          SizedBox(height: canStart ? 10 : 16),
+          _VisitActions(
+            onShowDetails: onShowDetails,
+            onReschedule: isBusy ? null : onReschedule,
+            canReschedule: visit.canReschedule,
           ),
         ],
       ),
@@ -334,99 +610,137 @@ class _VisitCard extends StatelessWidget {
   }
 }
 
-class _ActiveVisitCard extends StatelessWidget {
-  const _ActiveVisitCard({
-    required this.active,
-    required this.isBusy,
-    required this.onFinish,
+/// Acciones secundarias de una visita: juntas si caben, una bajo otra si no.
+class _VisitActions extends StatelessWidget {
+  const _VisitActions({
+    required this.onShowDetails,
     required this.onReschedule,
+    this.canReschedule = true,
   });
 
-  final ActiveVisit active;
-  final bool isBusy;
-  final VoidCallback onFinish;
-  final VoidCallback onReschedule;
+  final VoidCallback onShowDetails;
+  final VoidCallback? onReschedule;
+  final bool canReschedule;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF164B35), Color(0xFF0B2118)],
-        ),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.emerald.withValues(alpha: .65)),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.emerald.withValues(alpha: .12),
-            blurRadius: 28,
-          ),
-        ],
-      ),
+    final details = OutlinedButton.icon(
+      onPressed: onShowDetails,
+      icon: const Icon(Icons.info_outline_rounded, size: 20),
+      label: const Text('Ver detalles'),
+    );
+    if (!canReschedule) return details;
+    final reschedule = OutlinedButton.icon(
+      onPressed: onReschedule,
+      icon: const Icon(Icons.event_repeat_rounded, size: 20),
+      label: const Text('Reagendar'),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final needed = 280 * MediaQuery.textScalerOf(context).scale(14) / 14;
+        if (constraints.maxWidth < needed) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [details, const SizedBox(height: 10), reschedule],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: details),
+            const SizedBox(width: 10),
+            Expanded(child: reschedule),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ActiveVisitCard extends StatelessWidget {
+  const _ActiveVisitCard({
+    required this.active,
+    required this.limitLabel,
+    required this.block,
+    required this.isBusy,
+    required this.onFinish,
+    required this.onReschedule,
+    required this.onShowDetails,
+  });
+
+  final ActiveVisit active;
+
+  /// Hora en que termina su horario de visitas.
+  final String? limitLabel;
+
+  /// Por qué ya no se puede completar desde la app.
+  final String? block;
+  final bool isBusy;
+  final VoidCallback onFinish;
+  final VoidCallback onReschedule;
+  final VoidCallback onShowDetails;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Row(
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: StatusPill(
+              label: 'Visita en curso',
+              tone: StatusTone.brand,
+              leading: _PulseDot(),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            active.visit.doctorName,
+            style: TextStyle(
+              color: context.colors.textStrong,
+              fontSize: 22,
+              height: 1.2,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          if (active.visit.clinicName case final clinic?) ...[
+            const SizedBox(height: 10),
+            _DetailLine(icon: Icons.local_hospital_outlined, text: clinic),
+          ],
+          if (active.visit.specialtyName case final specialty?) ...[
+            const SizedBox(height: 6),
+            _DetailLine(icon: Icons.medical_services_outlined, text: specialty),
+          ],
+          const SizedBox(height: 16),
+          InsetPanel(
             children: [
-              _PulseDot(),
-              SizedBox(width: 10),
-              Text(
-                'VISITA EN CURSO',
-                style: TextStyle(
-                  color: AppColors.mint,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.2,
-                ),
+              InfoField(
+                label: 'Horario programado',
+                value: plannedRange(active.visit),
+              ),
+              InfoField(label: 'Inicio', value: formatTime(active.startedAt)),
+              if (limitLabel case final limit?)
+                InfoField(label: 'Hora límite para completarla', value: limit),
+              InfoField(
+                label: 'Ubicación inicial',
+                value: _coordinates(active.startLocation),
               ),
             ],
           ),
-          const SizedBox(height: 22),
-          Text(
-            active.visit.doctorName,
-            style: Theme.of(
-              context,
-            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
-          ),
-          if (active.visit.clinicName case final clinic?) ...[
-            const SizedBox(height: 6),
-            Text(
-              clinic,
-              style: const TextStyle(color: AppColors.textSecondary),
-            ),
+          if (block case final block?) ...[
+            const SizedBox(height: 16),
+            InfoNotice(block),
           ],
-          const SizedBox(height: 22),
-          _DetailLine(
-            icon: Icons.schedule_rounded,
-            text: 'Inicio: ${_time(context, active.startedAt)}',
+          const SizedBox(height: 20),
+          _VisitActions(
+            onShowDetails: onShowDetails,
+            onReschedule: isBusy ? null : onReschedule,
           ),
           const SizedBox(height: 10),
-          _DetailLine(
-            icon: Icons.location_on_outlined,
-            text: _coordinates(active.startLocation),
-          ),
-          const SizedBox(height: 24),
-          OutlinedButton.icon(
-            onPressed: isBusy ? null : onReschedule,
-            icon: const Icon(Icons.event_repeat_rounded),
-            label: const Text('Reagendar visita'),
-          ),
-          const SizedBox(height: 10),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.textPrimary,
-              foregroundColor: AppColors.black,
-            ),
+          PrimaryButton(
+            label: 'Finalizar visita',
+            icon: Icons.stop_rounded,
             onPressed: isBusy ? null : onFinish,
-            icon: isBusy
-                ? const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.stop_rounded),
-            label: const Text('Finalizar visita médica'),
           ),
         ],
       ),
@@ -442,241 +756,91 @@ class _VisitSummaryDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final duration = summary.finishedAt.difference(summary.startedAt);
     return AlertDialog(
-      icon: const CircleAvatar(
-        backgroundColor: AppColors.forest,
-        foregroundColor: AppColors.mint,
+      icon: CircleAvatar(
+        backgroundColor: context.colors.successSurface,
+        foregroundColor: context.colors.success,
         child: Icon(Icons.check_rounded),
       ),
-      title: const Text('Visita finalizada', textAlign: TextAlign.center),
+      title: const Text('Visita completada', textAlign: TextAlign.center),
       content: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            _SummaryRow(label: 'Visitador', value: visitorName),
-            _SummaryRow(label: 'Médico', value: summary.visit.doctorName),
-            _SummaryRow(
-              label: 'Inicio',
-              value: _dateTime(context, summary.startedAt),
+            InsetPanel(
+              children: [
+                InfoField(label: 'Médico', value: summary.visit.doctorName),
+                InfoField(label: 'Visitador', value: visitorName),
+              ],
             ),
-            _SummaryRow(
-              label: 'Final',
-              value: _dateTime(context, summary.finishedAt),
+            const SizedBox(height: 10),
+            InsetPanel(
+              children: [
+                InfoField(
+                  label: 'Inicio',
+                  value: formatDateTime(summary.startedAt),
+                ),
+                InfoField(
+                  label: 'Final',
+                  value: formatDateTime(summary.finishedAt),
+                ),
+                InfoField(label: 'Duración', value: formatDuration(duration)),
+              ],
             ),
-            _SummaryRow(
-              label: 'GPS inicial',
-              value: _coordinates(summary.startLocation),
+            const SizedBox(height: 10),
+            InsetPanel(
+              children: [
+                InfoField(
+                  label: 'Ubicación inicial',
+                  value: _coordinates(summary.startLocation),
+                  selectable: true,
+                ),
+                InfoField(
+                  label: 'Ubicación final',
+                  value: _coordinates(summary.endLocation),
+                  selectable: true,
+                ),
+              ],
             ),
-            _SummaryRow(
-              label: 'GPS final',
-              value: _coordinates(summary.endLocation),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'El horario y las ubicaciones del tracking fueron guardados en el servidor.',
-              style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+            const SizedBox(height: 12),
+            Text(
+              'La visita quedó completada en Interactive Core.',
+              style: TextStyle(color: context.colors.textMuted, fontSize: 12),
             ),
           ],
         ),
       ),
       actions: [
-        FilledButton(
+        PrimaryButton(
+          label: 'Entendido',
           onPressed: () => Navigator.pop(context),
-          child: const Text('Entendido'),
         ),
       ],
     );
   }
 }
 
-class _RescheduleDialog extends StatefulWidget {
-  const _RescheduleDialog({required this.visit});
+class _VisitStatusPill extends StatelessWidget {
+  const _VisitStatusPill({required this.visit});
 
   final MedicalVisit visit;
 
   @override
-  State<_RescheduleDialog> createState() => _RescheduleDialogState();
-}
-
-class _RescheduleDialogState extends State<_RescheduleDialog> {
-  final _reasonController = TextEditingController();
-  late DateTime _date;
-  late TimeOfDay _time;
-  int _durationMinutes = 30;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    final base = (widget.visit.plannedStart ?? DateTime.now()).toLocal();
-    final tomorrow = DateTime.now().add(const Duration(days: 1));
-    _date = DateTime(tomorrow.year, tomorrow.month, tomorrow.day);
-    _time = TimeOfDay(hour: base.hour, minute: base.minute);
-    final plannedDuration = widget.visit.plannedEnd?.difference(base).inMinutes;
-    if (plannedDuration != null && [15, 30, 45, 60].contains(plannedDuration)) {
-      _durationMinutes = plannedDuration;
-    }
-  }
-
-  @override
-  void dispose() {
-    _reasonController.dispose();
-    super.dispose();
-  }
-
-  DateTime get _plannedStart =>
-      DateTime(_date.year, _date.month, _date.day, _time.hour, _time.minute);
-
-  Future<void> _pickDate() async {
-    final selected = await showDatePicker(
-      context: context,
-      initialDate: _date,
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
-    );
-    if (selected != null) setState(() => _date = selected);
-  }
-
-  Future<void> _pickTime() async {
-    final selected = await showTimePicker(context: context, initialTime: _time);
-    if (selected != null) setState(() => _time = selected);
-  }
-
-  void _submit() {
-    final reason = _reasonController.text.trim();
-    final start = _plannedStart;
-    if (reason.isEmpty) {
-      setState(() => _error = 'Escribe el motivo del reagendamiento.');
-      return;
-    }
-    if (!start.isAfter(DateTime.now())) {
-      setState(() => _error = 'La nueva fecha debe estar en el futuro.');
-      return;
-    }
-    Navigator.pop(
-      context,
-      RescheduleRequest(
-        reason: reason,
-        plannedStart: start,
-        plannedEnd: start.add(Duration(minutes: _durationMinutes)),
-      ),
-    );
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Reagendar visita'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _reasonController,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Motivo',
-                hintText: 'Ej. El médico solicitó otro horario',
-              ),
-            ),
-            const SizedBox(height: 14),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.calendar_today_outlined),
-              title: const Text('Fecha'),
-              subtitle: Text(
-                '${_date.day.toString().padLeft(2, '0')}/'
-                '${_date.month.toString().padLeft(2, '0')}/${_date.year}',
-              ),
-              onTap: _pickDate,
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.schedule_outlined),
-              title: const Text('Hora de inicio'),
-              subtitle: Text(_time.format(context)),
-              onTap: _pickTime,
-            ),
-            DropdownButtonFormField<int>(
-              initialValue: _durationMinutes,
-              decoration: const InputDecoration(labelText: 'Duración'),
-              items: const [15, 30, 45, 60]
-                  .map(
-                    (minutes) => DropdownMenuItem(
-                      value: minutes,
-                      child: Text('$minutes minutos'),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) {
-                if (value != null) setState(() => _durationMinutes = value);
-              },
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(_error!, style: const TextStyle(color: AppColors.danger)),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(onPressed: _submit, child: const Text('Reagendar')),
-      ],
-    );
-  }
-}
-
-class _SummaryRow extends StatelessWidget {
-  const _SummaryRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 12,
-            ),
-          ),
-          const SizedBox(height: 3),
-          SelectableText(
-            value,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.status});
-
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-      decoration: BoxDecoration(
-        color: AppColors.forest,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Text(status, style: const TextStyle(fontSize: 11)),
-    );
+    final status = visit.status.trim().toLowerCase();
+    final (tone, icon) = switch (status) {
+      'pendiente' => (StatusTone.warning, Icons.schedule_rounded),
+      'completada' ||
+      'aprobada' => (StatusTone.success, Icons.check_circle_outline_rounded),
+      'vencida' ||
+      'rechazada' => (StatusTone.danger, Icons.error_outline_rounded),
+      'reagendada' => (StatusTone.rescheduled, Icons.event_repeat_rounded),
+      'cancelada' => (StatusTone.neutral, Icons.cancel_outlined),
+      _ => (StatusTone.neutral, Icons.info_outline_rounded),
+    };
+    return StatusPill(label: visit.status, tone: tone, icon: icon);
   }
 }
 
@@ -690,72 +854,10 @@ class _DetailLine extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, size: 18, color: AppColors.textSecondary),
-        const SizedBox(width: 9),
-        Expanded(child: Text(text)),
+        Icon(icon, size: 18, color: context.colors.iconMuted),
+        const SizedBox(width: 8),
+        Expanded(child: Text(text, style: const TextStyle(fontSize: 14))),
       ],
-    );
-  }
-}
-
-class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message, this.onRetry});
-
-  final String message;
-  final VoidCallback? onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.danger.withValues(alpha: .1),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.danger.withValues(alpha: .35)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.error_outline_rounded, color: AppColors.danger),
-          const SizedBox(width: 10),
-          Expanded(child: Text(message)),
-          if (onRetry != null)
-            IconButton(
-              tooltip: 'Reintentar',
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _EmptyVisits extends StatelessWidget {
-  const _EmptyVisits();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Center(
-      child: Padding(
-        padding: EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.event_available_outlined,
-              size: 58,
-              color: AppColors.textSecondary,
-            ),
-            SizedBox(height: 16),
-            Text('No tienes visitas programadas para hoy.'),
-            SizedBox(height: 7),
-            Text(
-              'Desliza hacia abajo para actualizar.',
-              style: TextStyle(color: AppColors.textSecondary),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -765,37 +867,59 @@ class _PulseDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 10,
-      height: 10,
-      decoration: const BoxDecoration(
-        color: AppColors.mint,
-        shape: BoxShape.circle,
+    final dot = SizedBox.square(
+      dimension: 8,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.colors.success,
+          shape: BoxShape.circle,
+        ),
+      ),
+    );
+
+    return SizedBox.square(
+      dimension: 14,
+      child: Center(
+        child: MediaQuery.disableAnimationsOf(context)
+            ? dot
+            : TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: 1),
+                duration: const Duration(milliseconds: 680),
+                curve: Curves.easeOut,
+                child: dot,
+                builder: (context, progress, child) => Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Transform.scale(
+                      scale: 1 + progress * .8,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: context.colors.success.withValues(
+                            alpha: .34 * (1 - progress),
+                          ),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const SizedBox.square(dimension: 10),
+                      ),
+                    ),
+                    child!,
+                  ],
+                ),
+              ),
       ),
     );
   }
 }
 
-String _plannedRange(BuildContext context, MedicalVisit visit) {
-  final start = visit.plannedStart;
-  final end = visit.plannedEnd;
-  if (start == null) return 'Horario pendiente';
-  if (end == null) return _time(context, start);
-  return '${_time(context, start)} – ${_time(context, end)}';
-}
-
-String _time(BuildContext context, DateTime value) {
-  return MaterialLocalizations.of(context).formatTimeOfDay(
-    TimeOfDay.fromDateTime(value.toLocal()),
-    alwaysUse24HourFormat: true,
-  );
-}
-
-String _dateTime(BuildContext context, DateTime value) {
-  final local = value.toLocal();
-  return '${local.day.toString().padLeft(2, '0')}/'
-      '${local.month.toString().padLeft(2, '0')}/${local.year} '
-      '${_time(context, local)}';
+/// Horario real de una visita ya marcada, si el servidor lo devolvió.
+String? _recordedRange(MedicalVisit visit) {
+  final tracking = visit.trackingSummary;
+  final start = tracking?.startedAtDevice;
+  final end = tracking?.finishedAtDevice;
+  if (tracking?.status != 'COMPLETED' || start == null || end == null) {
+    return null;
+  }
+  return 'Marcación: ${formatTime(start)} – ${formatTime(end)}';
 }
 
 String _coordinates(GeoPoint point) {

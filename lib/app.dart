@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/theme/app_theme.dart';
+import 'core/theme/visitflow_loader.dart';
 import 'features/auth/data/auth_api.dart';
 import 'features/auth/data/session_store.dart';
 import 'features/auth/presentation/auth_controller.dart';
@@ -17,8 +21,11 @@ class MercuriusApp extends StatefulWidget {
 }
 
 class _MercuriusAppState extends State<MercuriusApp> {
+  static const _minimumLaunchTime = Duration(milliseconds: 480);
   late final AuthController _authController;
   late final bool _ownsController;
+  Timer? _launchTimer;
+  bool _showLaunch = true;
 
   @override
   void initState() {
@@ -31,10 +38,17 @@ class _MercuriusAppState extends State<MercuriusApp> {
           sessionStore: const SecureSessionStore(),
         );
     _authController.initialize();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _launchTimer = Timer(_minimumLaunchTime, () {
+        setState(() => _showLaunch = false);
+      });
+    });
   }
 
   @override
   void dispose() {
+    _launchTimer?.cancel();
     if (_ownsController) _authController.dispose();
     super.dispose();
   }
@@ -42,16 +56,29 @@ class _MercuriusAppState extends State<MercuriusApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Mercurius',
+      title: 'Core Visit Point',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark,
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      locale: const Locale('es'),
+      supportedLocales: const [Locale('es')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
       home: ListenableBuilder(
         listenable: _authController,
         builder: (context, _) {
+          if (_showLaunch) return const _LaunchScreen();
           return switch (_authController.status) {
             AuthStatus.initializing => const _LaunchScreen(),
             AuthStatus.authenticated => HomeScreen(controller: _authController),
-            _ => LoginScreen(controller: _authController),
+            // El acceso se queda claro, como en Interactive Core.
+            _ => Theme(
+              data: AppTheme.light,
+              child: LoginScreen(controller: _authController),
+            ),
           };
         },
       ),
@@ -64,6 +91,8 @@ class _LaunchScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return const Scaffold(
+      body: Center(child: VisitFlowLoader(label: 'Cargando Core Visit Point')),
+    );
   }
 }

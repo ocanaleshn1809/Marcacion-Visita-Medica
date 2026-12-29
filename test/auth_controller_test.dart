@@ -6,6 +6,25 @@ import 'package:mercurius/features/auth/presentation/auth_controller.dart';
 
 void main() {
   group('AuthController', () {
+    test('inicia sesión aunque falle el almacenamiento local', () async {
+      final controller = AuthController(
+        gateway: FakeAuthGateway(),
+        sessionStore: UnavailableSessionStore(),
+      );
+      addTearDown(controller.dispose);
+
+      expect(
+        await controller.signIn(
+          email: 'visitador@example.test',
+          password: 'example',
+          rememberUser: true,
+        ),
+        isTrue,
+      );
+      expect(controller.status, AuthStatus.authenticated);
+      expect(controller.session?.accessToken, 'access-token');
+    });
+
     test('guarda la sesión de un usuario con un solo acceso', () async {
       final store = MemorySessionStore();
       final controller = AuthController(
@@ -24,7 +43,30 @@ void main() {
       expect(controller.status, AuthStatus.authenticated);
       expect(store.value?.accessToken, 'access-token');
       expect(store.value?.activeRole, 'VISITADOR');
+      expect(store.value?.profileLabel, 'Visitador Médico');
       expect(store.rememberedEmail, 'visitador@empresa.com');
+    });
+
+    test('conserva el nombre del perfil al elegir unidad', () async {
+      final controller = AuthController(
+        gateway: MultiUnitGateway(),
+        sessionStore: MemorySessionStore(),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.signIn(email: 'a@empresa.com', password: 'clave');
+      await controller.chooseUnit(controller.availableUnits.last);
+
+      expect(controller.status, AuthStatus.authenticated);
+      expect(controller.session?.profileLabel, 'Coordinador Médico');
+    });
+
+    test('las sesiones guardadas sin nombre de perfil siguen sirviendo', () {
+      const old = UserSession(accessToken: 't', activeRole: 'MEDICAL_VISITOR');
+      const other = UserSession(accessToken: 't', activeRole: 'OTRO');
+
+      expect(old.profileLabel, 'Visitador Médico');
+      expect(other.profileLabel, isNull);
     });
 
     test('conserva el mensaje entregado por la API', () async {
@@ -72,11 +114,23 @@ class FakeAuthGateway implements AuthGateway {
   }
 
   @override
-  Future<void> logout(String accessToken) async {}
+  Future<void> logout(String accessToken, {String? refreshToken}) async {}
+
+  /// Resultado de renovar; null = el servidor la rechaza.
+  Future<SessionTokens?> Function(String refreshToken)? onRefresh;
+  int refreshes = 0;
+
+  @override
+  Future<SessionTokens> refresh(String refreshToken) async {
+    refreshes++;
+    return await onRefresh?.call(refreshToken) ??
+        (throw const AuthException('Rechazada', isRejected: true));
+  }
 
   @override
   Future<SelectedUnitResult> selectUnit({
     required String temporaryToken,
+    required String? refreshToken,
     required UnitAccess access,
   }) async {
     return const SelectedUnitResult(
@@ -84,6 +138,38 @@ class FakeAuthGateway implements AuthGateway {
       activeUnit: 'VISITA_MEDICA',
       activeRole: 'VISITADOR',
     );
+  }
+}
+
+class MultiUnitGateway extends FakeAuthGateway {
+  @override
+  Future<LoginResult> login({
+    required String email,
+    required String password,
+  }) async => const LoginResult(
+    accessToken: 'temporary',
+    requiresUnitSelection: true,
+    units: [
+      UnitAccess(
+        unitCode: 'MV-001',
+        unitName: 'Visita Médica',
+        roleCode: 'MEDICAL_VISITOR',
+        roleName: 'Visitador Médico',
+      ),
+      UnitAccess(
+        unitCode: 'MV-001',
+        unitName: 'Visita Médica',
+        roleCode: 'MEDICAL_COORDINATOR',
+        roleName: 'Coordinador Médico',
+      ),
+    ],
+  );
+}
+
+class UnavailableSessionStore extends MemorySessionStore {
+  @override
+  Future<void> save(UserSession session) async {
+    throw StateError('Almacenamiento no disponible');
   }
 }
 

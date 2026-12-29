@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -6,7 +8,12 @@ import '../data/tracking_api.dart';
 import '../data/tracking_store.dart';
 import '../data/visit_api.dart';
 import '../domain/medical_visit.dart';
+import '../domain/special_event.dart';
 import '../domain/tracking_models.dart';
+import '../domain/visit_details.dart';
+import '../domain/visit_evaluation.dart';
+import '../domain/visit_limits.dart';
+import '../domain/work_plan.dart';
 
 class VisitController extends ChangeNotifier {
   VisitController({
@@ -16,6 +23,7 @@ class VisitController extends ChangeNotifier {
     required this.locationGateway,
     required this.accessToken,
     required this.userId,
+    this.now = DateTime.now,
   });
 
   final VisitGateway gateway;
@@ -25,36 +33,138 @@ class VisitController extends ChangeNotifier {
   final String accessToken;
   final int userId;
 
+  /// Reloj; solo se cambia en las pruebas.
+  final DateTime Function() now;
+
+  /// Días que se pueden ver después de hoy.
+  static const daysAhead = 5;
+
+  /// Visitas de hoy y de los próximos [daysAhead] días.
   List<MedicalVisit> visits = const [];
+  late DateTime today = _currentDay();
+  late DateTime selectedDay = today;
   ActiveVisit? activeVisit;
+
+  /// Meta y avance del día; null hasta que el servidor lo entregue.
+  WorkPlan? plan;
+
+  /// Sin límites mientras no se conozcan: el servidor decide al guardar.
+  VisitLimits get limits => plan?.limits ?? const VisitLimits();
   bool isLoading = false;
   bool isCapturingLocation = false;
   String? errorMessage;
 
-  Future<void> loadToday() async {
+  List<DateTime> get days => [
+    for (var i = 0; i <= daysAhead; i++)
+      DateTime(today.year, today.month, today.day + i),
+  ];
+
+  bool get isTodaySelected => selectedDay == today;
+
+  List<MedicalVisit> visitsOn(DateTime day) => [
+    for (final visit in visits)
+      if (visit.isOn(day)) visit,
+  ];
+
+  /// Muestra el día de [date], si está entre los que se pueden ver.
+  void selectDay(DateTime date) {
+    final day = DateTime(date.year, date.month, date.day);
+    if (day == selectedDay || !days.contains(day)) return;
+    selectedDay = day;
+    notifyListeners();
+  }
+
+  DateTime _currentDay() {
+    final current = now();
+    return DateTime(current.year, current.month, current.day);
+  }
+
+  bool _isDisposed = false;
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
+  }
+
+  void _notifyIfActive() {
+    if (!_isDisposed) notifyListeners();
+  }
+
+  Future<void> _refreshPlan() async {
+    try {
+      plan = await gateway.getPlan(accessToken: accessToken);
+    } catch (_) {
+      // Se queda el anterior; el servidor valida de todos modos.
+    }
+  }
+
+  /// Por qué no se puede iniciar [visit] ahora, o null si se puede.
+  String? startBlock(MedicalVisit visit) {
+    if (_isReopened(visit)) return null;
+    if (!limits.isWorkDay(now())) {
+      return 'Hoy no es un día laboral en tu configuración. '
+          'Tus días de visita son ${limits.daysLabel}.';
+    }
+    if (!limits.allowsHours(now())) {
+      return 'Estás fuera de tu horario de visitas. '
+          'Puedes iniciar visitas de ${limits.hoursLabel}.';
+    }
+    return null;
+  }
+
+  /// Por qué ya no se puede completar la visita en curso desde la app.
+  String? get completionBlock {
+    final current = activeVisit;
+    if (current == null ||
+        _isReopened(current.visit) ||
+        limits.allowsHours(current.startedAt, now())) {
+      return null;
+    }
+    return 'La marcación quedó fuera de tu horario de visitas '
+        '(${limits.hoursLabel}). Completa la visita en Interactive Core o, si '
+        'ya venció, pide a tu coordinador que la reabra.';
+  }
+
+  bool _isReopened(MedicalVisit visit) =>
+      visit.reopenedUntil?.isAfter(now()) ?? false;
+
+  Future<void> loadVisits() async {
     isLoading = true;
     errorMessage = null;
+    today = _currentDay();
+    if (!days.contains(selectedDay)) selectedDay = today;
     notifyListeners();
-    final now = DateTime.now();
     try {
+      final planRefresh = _refreshPlan();
       visits = await gateway.getVisits(
         accessToken: accessToken,
-        start: DateTime(now.year, now.month, now.day),
-        end: DateTime(now.year, now.month, now.day + 1),
+        start: days.first,
+        end: days.last,
       );
+      await planRefresh;
       activeVisit = null;
       await _restoreActiveVisit();
     } on VisitException catch (error) {
       errorMessage = error.message;
     } catch (_) {
-      errorMessage = 'No fue posible cargar las visitas de hoy.';
+      errorMessage = 'No fue posible cargar las visitas.';
     }
     isLoading = false;
     notifyListeners();
   }
 
   Future<bool> startVisit(MedicalVisit visit) async {
-    if (activeVisit != null || isCapturingLocation || !visit.canStart) {
+    // El servidor acepta iniciar visitas de otro día; la app no.
+    if (activeVisit != null ||
+        isCapturingLocation ||
+        !visit.canStart ||
+        !visit.isOn(_currentDay())) {
+      return false;
+    }
+    if (startBlock(visit) case final reason?) {
+      errorMessage = reason;
+      notifyListeners();
       return false;
     }
     isCapturingLocation = true;
@@ -99,95 +209,173 @@ class VisitController extends ChangeNotifier {
     }
   }
 
-  Future<VisitSummary?> finishVisit() async {
+  /// Lo que hay que mostrar para completar la visita en curso.
+  Future<CompletionForm> loadCompletionForm() async {
+    // El coordinador pudo cambiar el horario desde que se cargó la lista.
+    await _refreshPlan();
+    return trackingGateway.getCompletionForm(
+      accessToken: accessToken,
+      visitId: activeVisit!.visit.id,
+    );
+  }
+
+  Future<VisitDetails> loadVisitDetails(MedicalVisit visit) => trackingGateway
+      .getVisitDetails(accessToken: accessToken, visitId: visit.id);
+
+  Future<SpecialEventDetails> loadEventDetails(MedicalVisit visit) =>
+      trackingGateway.getEventDetails(
+        accessToken: accessToken,
+        visitId: visit.id,
+      );
+
+  /// Completa la visita en curso y cierra su marcación. Sin [evaluation] solo
+  /// cierra la marcación: la visita ya se completó en Interactive Core.
+  Future<VisitSummary?> finishVisit(VisitEvaluation? evaluation) async {
     final current = activeVisit;
     if (current == null || isCapturingLocation) return null;
+    return _capturing('No fue posible finalizar la visita.', () async {
+      final checkOut = await _checkOut(current);
+      TrackingSession? session;
+      try {
+        if (evaluation == null) {
+          session = await trackingGateway.finishTracking(
+            accessToken: accessToken,
+            visitId: current.visit.id,
+            sessionUuid: checkOut.sessionUuid,
+            pointUuid: checkOut.pointUuid,
+            capturedAt: checkOut.capturedAt,
+            location: checkOut.location,
+            status: 'COMPLETED',
+          );
+        } else {
+          await trackingGateway.completeVisit(
+            accessToken: accessToken,
+            visitId: current.visit.id,
+            startedAt: current.startedAt,
+            finishedAt: checkOut.capturedAt,
+            checkOut: checkOut,
+            evaluation: evaluation,
+          );
+        }
+      } on VisitException {
+        session = await _closedAs(current, 'COMPLETED');
+        if (session == null) rethrow;
+      }
+      final summary = VisitSummary(
+        visit: current.visit,
+        startedAt: session?.startedAt ?? current.startedAt,
+        finishedAt: session?.finishedAt ?? checkOut.capturedAt,
+        startLocation: session?.checkIn ?? current.startLocation,
+        endLocation: session?.checkOut ?? checkOut.location,
+      );
+      activeVisit = null;
+      visits = [
+        for (final visit in visits)
+          visit.id == current.visit.id
+              ? visit.completedWith(
+                  TrackingSummary(
+                    sessionUuid: current.sessionUuid,
+                    status: 'COMPLETED',
+                    startedAtDevice: summary.startedAt,
+                    finishedAtDevice: summary.finishedAt,
+                  ),
+                )
+              : visit,
+      ];
+      await trackingStore.clearPending();
+      // El avance del día se pone al día sin demorar el resumen.
+      unawaited(_refreshPlan().whenComplete(_notifyIfActive));
+      return summary;
+    });
+  }
+
+  /// Reagenda una visita pendiente. Solo registra la ubicación de salida si
+  /// la visita ya se había iniciado.
+  Future<bool> rescheduleVisit(
+    MedicalVisit visit,
+    RescheduleRequest request,
+  ) async {
+    if (isCapturingLocation) return false;
+    final current = activeVisit?.visit.id == visit.id ? activeVisit : null;
+    final done = await _capturing(
+      'No fue posible reagendar la visita.',
+      () async {
+        final checkOut = current == null ? null : await _checkOut(current);
+        try {
+          await trackingGateway.rescheduleVisit(
+            accessToken: accessToken,
+            visitId: visit.id,
+            request: request,
+            checkOut: checkOut,
+          );
+        } on VisitException {
+          if (current == null ||
+              await _closedAs(current, 'RESCHEDULED') == null) {
+            rethrow;
+          }
+        }
+        if (current != null) {
+          activeVisit = null;
+          await trackingStore.clearPending();
+        }
+        return true;
+      },
+    );
+    return done ?? false;
+  }
+
+  /// Entrega el último error y lo quita de la pantalla: quien lo pide se
+  /// encarga de mostrarlo.
+  String? takeError() {
+    final message = errorMessage;
+    errorMessage = null;
+    notifyListeners();
+    return message;
+  }
+
+  Future<T?> _capturing<T>(String fallback, Future<T> Function() action) async {
     isCapturingLocation = true;
     errorMessage = null;
     notifyListeners();
     try {
-      final endLocation = await locationGateway.currentLocation();
-      final finishedAt = DateTime.now();
-      final session = await trackingGateway.finishTracking(
-        accessToken: accessToken,
-        visitId: current.visit.id,
-        sessionUuid: current.sessionUuid,
-        pointUuid: const Uuid().v4(),
-        capturedAt: finishedAt,
-        location: endLocation,
-        status: 'COMPLETED',
-      );
-      final summary = VisitSummary(
-        visit: current.visit,
-        startedAt: session.startedAt,
-        finishedAt: session.finishedAt ?? finishedAt,
-        startLocation: session.checkIn ?? current.startLocation,
-        endLocation: session.checkOut ?? endLocation,
-      );
-      activeVisit = null;
-      visits = visits
-          .map(
-            (visit) => visit.id == current.visit.id
-                ? visit.withTrackingSummary(
-                    TrackingSummary(
-                      sessionUuid: current.sessionUuid,
-                      status: 'COMPLETED',
-                      startedAtDevice: summary.startedAt,
-                      finishedAtDevice: summary.finishedAt,
-                    ),
-                  )
-                : visit,
-          )
-          .toList();
-      await trackingStore.clearPending();
-      return summary;
+      return await action();
     } on LocationException catch (error) {
       errorMessage = error.message;
-      return null;
     } on VisitException catch (error) {
       errorMessage = error.message;
-      return null;
     } catch (_) {
-      errorMessage = 'No fue posible finalizar el tracking de la visita.';
-      return null;
+      errorMessage = fallback;
     } finally {
       isCapturingLocation = false;
       notifyListeners();
     }
+    return null;
   }
 
-  Future<bool> rescheduleActiveVisit(RescheduleRequest request) async {
-    final current = activeVisit;
-    if (current == null || isCapturingLocation) return false;
-    isCapturingLocation = true;
-    errorMessage = null;
-    notifyListeners();
+  Future<TrackingCheckOut> _checkOut(ActiveVisit current) async {
+    final location = await locationGateway.currentLocation();
+    return TrackingCheckOut(
+      sessionUuid: current.sessionUuid,
+      pointUuid: const Uuid().v4(),
+      capturedAt: now(),
+      location: location,
+    );
+  }
+
+  /// La respuesta pudo perderse después de guardar: si el servidor ya cerró
+  /// la marcación con [status], la operación sí se hizo.
+  Future<TrackingSession?> _closedAs(ActiveVisit current, String status) async {
     try {
-      final endLocation = await locationGateway.currentLocation();
-      await trackingGateway.rescheduleVisit(
+      final session = await trackingGateway.getTracking(
         accessToken: accessToken,
         visitId: current.visit.id,
-        sessionUuid: current.sessionUuid,
-        pointUuid: const Uuid().v4(),
-        capturedAt: DateTime.now(),
-        location: endLocation,
-        request: request,
       );
-      activeVisit = null;
-      await trackingStore.clearPending();
-      return true;
-    } on LocationException catch (error) {
-      errorMessage = error.message;
-      return false;
-    } on VisitException catch (error) {
-      errorMessage = error.message;
-      return false;
-    } catch (_) {
-      errorMessage = 'No fue posible reagendar la visita.';
-      return false;
-    } finally {
-      isCapturingLocation = false;
-      notifyListeners();
+      return session.status == status &&
+              session.sessionUuid == current.sessionUuid
+          ? session
+          : null;
+    } on VisitException {
+      return null;
     }
   }
 
@@ -197,7 +385,7 @@ class VisitController extends ChangeNotifier {
       visitId: visit.id,
       sessionUuid: const Uuid().v4(),
       checkInPointUuid: const Uuid().v4(),
-      startedAt: DateTime.now(),
+      startedAt: now(),
       startLocation: location,
     );
     await trackingStore.savePending(ownerId: userId, session: pending);
@@ -213,6 +401,14 @@ class VisitController extends ChangeNotifier {
     if (visitId == null) return;
     final visit = _findVisit((visit) => visit.id == visitId);
     if (visit == null) return;
+    // Vencida o cancelada mientras estaba en curso: ya no se puede completar.
+    if (!const {
+      'pendiente',
+      'completada',
+    }.contains(visit.status.toLowerCase())) {
+      if (pending != null) await trackingStore.clearPending();
+      return;
+    }
 
     try {
       final session = await trackingGateway.getTracking(
