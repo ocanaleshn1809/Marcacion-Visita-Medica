@@ -4,37 +4,100 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format_dates.dart';
 
-/// Hoy y los próximos días. El punto indica que ese día tiene visitas.
+/// Semana del día elegido, con botones para ir a cualquier otra fecha. El punto
+/// indica que ese día tiene visitas.
 class DaySelector extends StatelessWidget {
   const DaySelector({
     super.key,
     required this.days,
+    required this.today,
     required this.selected,
     required this.countOf,
     required this.onSelected,
+    required this.onMoveWeek,
   });
 
   final List<DateTime> days;
+  final DateTime today;
   final DateTime selected;
   final int Function(DateTime day) countOf;
   final ValueChanged<DateTime>? onSelected;
 
+  /// -1 para la semana anterior, 1 para la siguiente.
+  final ValueChanged<int>? onMoveWeek;
+
+  Future<void> _pickDate(BuildContext context) async {
+    final date = await showDatePicker(
+      context: context,
+      initialDate: selected,
+      currentDate: today,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(today.year + 5, 12, 31),
+      confirmText: 'Aceptar',
+    );
+    if (date != null && context.mounted) onSelected?.call(date);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Row(
+    final select = onSelected;
+    final move = onMoveWeek;
+    return Column(
       children: [
-        for (final (index, day) in days.indexed) ...[
-          if (index > 0) const SizedBox(width: 6),
-          Expanded(
-            child: _DayButton(
-              day: day,
-              label: index == 0 ? 'Hoy' : formatWeekday(day),
-              count: countOf(day),
-              isSelected: day == selected,
-              onTap: onSelected == null ? null : () => onSelected!(day),
+        Row(
+          children: [
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: select == null ? null : () => _pickDate(context),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                  ),
+                  icon: const Icon(Icons.calendar_month_outlined, size: 20),
+                  label: Text(
+                    formatWeek(days.first, days.last),
+                    semanticsLabel:
+                        'Elegir fecha. Semana del '
+                        '${formatWeek(days.first, days.last)}',
+                  ),
+                ),
+              ),
             ),
-          ),
-        ],
+            if (selected != today)
+              TextButton(
+                onPressed: select == null ? null : () => select(today),
+                child: const Text('Ir a hoy'),
+              ),
+            IconButton(
+              tooltip: 'Semana anterior',
+              onPressed: move == null ? null : () => move(-1),
+              icon: const Icon(Icons.chevron_left_rounded),
+            ),
+            IconButton(
+              tooltip: 'Semana siguiente',
+              onPressed: move == null ? null : () => move(1),
+              icon: const Icon(Icons.chevron_right_rounded),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            for (final (index, day) in days.indexed) ...[
+              if (index > 0) const SizedBox(width: 6),
+              Expanded(
+                child: _DayButton(
+                  day: day,
+                  label: day == today ? 'Hoy' : formatWeekday(day),
+                  count: countOf(day),
+                  isSelected: day == selected,
+                  onTap: select == null ? null : () => select(day),
+                ),
+              ),
+            ],
+          ],
+        ),
       ],
     );
   }

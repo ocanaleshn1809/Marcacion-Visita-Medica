@@ -236,13 +236,15 @@ void main() {
     expect(find.text('Ana López'), findsOneWidget);
     expect(find.text('Luis Paz'), findsNothing);
 
-    await tapText(tester, '${visits.days[1].day}');
+    await visits.selectDay(visits.visits.last.plannedStart!);
+    await tester.pumpAndSettle();
     expect(find.text('Ana López'), findsNothing);
     expect(find.text('Luis Paz'), findsOneWidget);
     expect(find.text('Iniciar visita'), findsNothing);
     expect(find.text('Reagendar'), findsOneWidget);
 
-    await tapText(tester, '${visits.days[2].day}');
+    await tester.tap(find.byTooltip('Semana siguiente'));
+    await tester.pumpAndSettle();
     expect(
       find.text('No tienes visitas ni eventos para este día'),
       findsOneWidget,
@@ -256,7 +258,35 @@ void main() {
     await tester.enterText(find.byType(TextField), 'El médico no estaba');
     await tapText(tester, 'Reagendar');
 
-    expect(visits.selectedDay, visits.days[1]);
+    final today = visits.today;
+    expect(
+      visits.selectedDay,
+      DateTime(today.year, today.month, today.day + 1),
+    );
+  });
+
+  testWidgets('elige cualquier fecha y vuelve a hoy', (tester) async {
+    final old = visitIn(-60, id: 3, doctor: 'Luis Paz');
+    final visits = await openHome(tester, items: [pendingVisit, old]);
+    expect(find.text('Ir a hoy'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.calendar_month_outlined));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await tester.tap(find.text('Aceptar'));
+    await tester.pumpAndSettle();
+
+    await visits.selectDay(old.plannedStart!);
+    await tester.pumpAndSettle();
+    expect(find.text('Luis Paz'), findsOneWidget);
+    expect(find.textContaining('Este día ya pasó'), findsOneWidget);
+    expect(find.text('Iniciar visita'), findsNothing);
+    expect(find.text('Reagendar'), findsNothing);
+    expect(find.text('Ver detalles'), findsOneWidget);
+
+    await tapText(tester, 'Ir a hoy');
+    expect(visits.isTodaySelected, isTrue);
+    expect(find.text('Ana López'), findsOneWidget);
   });
 
   testWidgets('la visita en curso muestra clínica, especialidad y horario', (
@@ -328,10 +358,12 @@ void main() {
 
   testWidgets('un evento de varios días muestra sus fechas', (tester) async {
     final visits = await openHome(tester, items: [event(days: 2)]);
-    expect(visits.visitsOn(visits.days[2]), hasLength(1));
-    expect(visits.visitsOn(visits.days[3]), isEmpty);
-    final range =
-        '${formatDate(visits.days[0])} – ${formatDate(visits.days[2])}';
+    final today = visits.today;
+    DateTime day(int days) =>
+        DateTime(today.year, today.month, today.day + days);
+    expect(visits.visitsOn(day(2)), hasLength(1));
+    expect(visits.visitsOn(day(3)), isEmpty);
+    final range = '${formatDate(day(0))} – ${formatDate(day(2))}';
     expect(find.text(range), findsOneWidget);
   });
 

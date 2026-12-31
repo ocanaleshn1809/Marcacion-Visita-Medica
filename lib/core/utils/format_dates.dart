@@ -28,6 +28,10 @@ String formatWeekdayDate(DateTime value) =>
 String formatFullWeekdayDate(DateTime value) =>
     '${_fullWeekdays[value.toLocal().weekday - 1]}, ${formatDate(value)}';
 
+/// «28 dic – 3 ene 2027».
+String formatWeek(DateTime start, DateTime end) =>
+    '${start.day} ${_months[start.month - 1]} – ${formatDate(end)}';
+
 String formatTime(DateTime value) {
   final local = value.toLocal();
   return '${local.hour.toString().padLeft(2, '0')}:'

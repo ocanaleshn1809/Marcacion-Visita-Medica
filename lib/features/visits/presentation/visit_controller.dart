@@ -36,10 +36,7 @@ class VisitController extends ChangeNotifier {
   /// Reloj; solo se cambia en las pruebas.
   final DateTime Function() now;
 
-  /// Días que se pueden ver después de hoy.
-  static const daysAhead = 5;
-
-  /// Visitas de hoy y de los próximos [daysAhead] días.
+  /// Visitas de hoy y de la semana cargada.
   List<MedicalVisit> visits = const [];
   late DateTime today = _currentDay();
   late DateTime selectedDay = today;
@@ -54,25 +51,44 @@ class VisitController extends ChangeNotifier {
   bool isCapturingLocation = false;
   String? errorMessage;
 
+  /// Lunes de la última semana que respondió el servidor.
+  DateTime? _loadedWeek;
+  int _loadId = 0;
+
+  /// Semana del día elegido, de lunes a domingo.
   List<DateTime> get days => [
-    for (var i = 0; i <= daysAhead; i++)
-      DateTime(today.year, today.month, today.day + i),
+    for (var i = 0; i < 7; i++)
+      DateTime(_week.year, _week.month, _week.day + i),
   ];
 
+  DateTime get _week => DateTime(
+    selectedDay.year,
+    selectedDay.month,
+    selectedDay.day - selectedDay.weekday + 1,
+  );
+
   bool get isTodaySelected => selectedDay == today;
+
+  bool get isPastSelected => selectedDay.isBefore(today);
 
   List<MedicalVisit> visitsOn(DateTime day) => [
     for (final visit in visits)
       if (visit.isOn(day)) visit,
   ];
 
-  /// Muestra el día de [date], si está entre los que se pueden ver.
-  void selectDay(DateTime date) {
+  /// Muestra el día de [date] y, si es de otra semana, la carga.
+  Future<void> selectDay(DateTime date) async {
     final day = DateTime(date.year, date.month, date.day);
-    if (day == selectedDay || !days.contains(day)) return;
+    if (day == selectedDay) return;
     selectedDay = day;
+    if (_week != _loadedWeek) return loadVisits();
     notifyListeners();
   }
+
+  /// Pasa a otra semana, conservando el día: -1 la anterior, 1 la siguiente.
+  Future<void> moveWeek(int weeks) => selectDay(
+    DateTime(selectedDay.year, selectedDay.month, selectedDay.day + 7 * weeks),
+  );
 
   DateTime _currentDay() {
     final current = now();
@@ -129,30 +145,51 @@ class VisitController extends ChangeNotifier {
   bool _isReopened(MedicalVisit visit) =>
       visit.reopenedUntil?.isAfter(now()) ?? false;
 
-  Future<void> loadVisits() async {
+  /// Carga la semana de [day] o, si no se indica, la del día elegido.
+  Future<void> loadVisits({DateTime? day}) async {
+    // Al cambiar de semana seguido, solo cuenta la última que se pidió.
+    final loadId = ++_loadId;
+    final wasToday = isTodaySelected;
     isLoading = true;
     errorMessage = null;
     today = _currentDay();
-    if (!days.contains(selectedDay)) selectedDay = today;
-    notifyListeners();
+    if (day != null) {
+      selectedDay = DateTime(day.year, day.month, day.day);
+    } else if (wasToday) {
+      selectedDay = today;
+    }
+    final week = _week;
+    final weekDays = days;
+    _notifyIfActive();
     try {
       final planRefresh = _refreshPlan();
-      visits = await gateway.getVisits(
-        accessToken: accessToken,
-        start: days.first,
-        end: days.last,
-      );
+      final results = await Future.wait([
+        _visitsBetween(weekDays.first, weekDays.last),
+        // Hoy siempre hace falta: ahí está la visita en curso.
+        if (!weekDays.contains(today)) _visitsBetween(today, today),
+      ]);
       await planRefresh;
+      if (loadId != _loadId) return;
+      visits = {
+        for (final visit in results.expand((visits) => visits)) visit.id: visit,
+      }.values.toList();
+      _loadedWeek = week;
       activeVisit = null;
       await _restoreActiveVisit();
     } on VisitException catch (error) {
-      errorMessage = error.message;
+      if (loadId == _loadId) errorMessage = error.message;
     } catch (_) {
-      errorMessage = 'No fue posible cargar las visitas.';
+      if (loadId == _loadId) {
+        errorMessage = 'No fue posible cargar las visitas.';
+      }
     }
+    if (loadId != _loadId) return;
     isLoading = false;
-    notifyListeners();
+    _notifyIfActive();
   }
+
+  Future<List<MedicalVisit>> _visitsBetween(DateTime start, DateTime end) =>
+      gateway.getVisits(accessToken: accessToken, start: start, end: end);
 
   Future<bool> startVisit(MedicalVisit visit) async {
     // El servidor acepta iniciar visitas de otro día; la app no.
@@ -395,12 +432,14 @@ class VisitController extends ChangeNotifier {
   Future<void> _restoreActiveVisit() async {
     final pending = await trackingStore.readPending(ownerId: userId);
     final summaryVisit = _findVisit(
-      (visit) => visit.trackingSummary?.isInProgress ?? false,
+      (visit) =>
+          visit.isOn(today) && (visit.trackingSummary?.isInProgress ?? false),
     );
     final visitId = pending?.visitId ?? summaryVisit?.id;
     if (visitId == null) return;
     final visit = _findVisit((visit) => visit.id == visitId);
-    if (visit == null) return;
+    // Las de otros días no se marcan en la app, sin importar qué semana se vea.
+    if (visit == null || !visit.isOn(today)) return;
     // Vencida o cancelada mientras estaba en curso: ya no se puede completar.
     if (!const {
       'pendiente',

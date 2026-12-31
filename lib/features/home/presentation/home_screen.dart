@@ -147,8 +147,7 @@ class _HomeScreenState extends State<HomeScreen> {
         content: Text('Visita reagendada para ${formatDateTime(newStart)}.'),
       ),
     );
-    _visitController.selectDay(newStart);
-    await _visitController.loadVisits();
+    await _visitController.loadVisits(day: newStart);
   }
 
   /// «Visitas de 08:00 a 21:00, lun a vie», según lo que tenga configurado.
@@ -254,11 +253,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     sliver: SliverToBoxAdapter(
                       child: DaySelector(
                         days: _visitController.days,
+                        today: _visitController.today,
                         selected: _visitController.selectedDay,
                         countOf: (day) => _visitController.visitsOn(day).length,
                         onSelected: _visitController.isCapturingLocation
                             ? null
                             : _visitController.selectDay,
+                        onMoveWeek: _visitController.isCapturingLocation
+                            ? null
+                            : _visitController.moveWeek,
                       ),
                     ),
                   ),
@@ -300,13 +303,13 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ];
     }
-    final block = !isToday
-        ? null
-        : visits
-              .where((visit) => visit.canStart)
-              .map(_visitController.startBlock)
-              .nonNulls
-              .firstOrNull;
+    final isPast = _visitController.isPastSelected;
+    final pending = visits.where((visit) => visit.canStart);
+    final block = isPast && pending.isNotEmpty
+        ? 'Este día ya pasó: sus visitas solo se pueden consultar desde la app.'
+        : isToday
+        ? pending.map(_visitController.startBlock).nonNulls.firstOrNull
+        : null;
     return [
       if (block != null)
         SliverPadding(
@@ -339,6 +342,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     visit.canStart &&
                     isToday &&
                     _visitController.startBlock(visit) == null,
+                canReschedule: visit.canReschedule && !isPast,
                 isStarting: _startingId == visit.id,
                 isBusy: _visitController.isCapturingLocation,
                 onStart: () => _startVisit(visit),
@@ -516,6 +520,7 @@ class _VisitCard extends StatelessWidget {
   const _VisitCard({
     required this.visit,
     required this.canStart,
+    required this.canReschedule,
     required this.isStarting,
     required this.isBusy,
     required this.onStart,
@@ -525,6 +530,7 @@ class _VisitCard extends StatelessWidget {
 
   final MedicalVisit visit;
   final bool canStart;
+  final bool canReschedule;
   final bool isStarting;
   final bool isBusy;
   final VoidCallback onStart;
@@ -602,7 +608,7 @@ class _VisitCard extends StatelessWidget {
           _VisitActions(
             onShowDetails: onShowDetails,
             onReschedule: isBusy ? null : onReschedule,
-            canReschedule: visit.canReschedule,
+            canReschedule: canReschedule,
           ),
         ],
       ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -136,30 +138,103 @@ void main() {
     );
     await controller.loadVisits();
 
-    expect(controller.days, hasLength(6));
+    expect(controller.days, hasLength(7));
+    expect(controller.days.first.weekday, DateTime.monday);
+    expect(controller.days, contains(controller.today));
     expect(gateway.start, controller.days.first);
     expect(gateway.end, controller.days.last);
     expect(controller.visitsOn(controller.today), [pendingVisit]);
-    expect(controller.visitsOn(controller.days[1]), [tomorrow]);
+    expect(controller.visitsOn(tomorrow.plannedStart!), [tomorrow]);
     expect(await controller.startVisit(tomorrow), isFalse);
     expect(await controller.startVisit(pendingVisit), isTrue);
   });
 
-  test('no se puede ver más allá de 5 días', () {
+  test('se puede ver cualquier semana y volver a cargarla', () async {
+    final old = visitIn(-40, id: 3);
+    final gateway = FakeVisitGateway([pendingVisit, old]);
     final controller = VisitController(
-      gateway: FakeVisitGateway(const []),
+      gateway: gateway,
       trackingGateway: FakeTrackingGateway(),
       trackingStore: FakeTrackingStore(),
       locationGateway: FakeLocationGateway(),
       accessToken: 'token',
       userId: 34,
     );
-    final today = controller.today;
+    await controller.loadVisits();
+    expect(gateway.requests, 1);
 
-    controller.selectDay(DateTime(today.year, today.month, today.day + 6));
-    expect(controller.isTodaySelected, isTrue);
-    controller.selectDay(DateTime(today.year, today.month, today.day + 5, 14));
-    expect(controller.selectedDay, controller.days.last);
+    // Otro día de la misma semana no vuelve a pedir nada.
+    await controller.selectDay(
+      controller.days.firstWhere((day) => day != controller.today),
+    );
+    expect(gateway.requests, 1);
+
+    // Otra semana se pide junto con las visitas de hoy.
+    await controller.selectDay(old.plannedStart!);
+    expect(gateway.requests, 3);
+    expect(controller.isPastSelected, isTrue);
+    expect(controller.visitsOn(controller.selectedDay), [old]);
+    expect(controller.visits, contains(pendingVisit));
+    expect(await controller.startVisit(old), isFalse);
+
+    final day = controller.selectedDay;
+    await controller.moveWeek(-1);
+    expect(controller.selectedDay, DateTime(day.year, day.month, day.day - 7));
+    await controller.moveWeek(60);
+    expect(controller.isPastSelected, isFalse);
+  });
+
+  test('al cambiar de semana seguido gana la última', () async {
+    final gateway = FakeVisitGateway([pendingVisit]);
+    final controller = VisitController(
+      gateway: gateway,
+      trackingGateway: FakeTrackingGateway(),
+      trackingStore: FakeTrackingStore(),
+      locationGateway: FakeLocationGateway(),
+      accessToken: 'token',
+      userId: 34,
+    );
+    await controller.loadVisits();
+    final slow = Completer<void>();
+    gateway.wait = slow.future;
+    final first = controller.moveWeek(1);
+    gateway.wait = null;
+    await controller.moveWeek(1);
+    expect(controller.isLoading, isFalse);
+    gateway.visits.add(visitIn(0, id: 9));
+    slow.complete();
+    await first;
+    expect(controller.visits, [pendingVisit]);
+    expect(controller.isLoading, isFalse);
+  });
+
+  test('si falla otra semana, tocar un día la vuelve a pedir', () async {
+    final gateway = FakeVisitGateway([pendingVisit]);
+    final controller = VisitController(
+      gateway: gateway,
+      trackingGateway: FakeTrackingGateway(),
+      trackingStore: FakeTrackingStore(),
+      locationGateway: FakeLocationGateway(),
+      accessToken: 'token',
+      userId: 34,
+    );
+    await controller.loadVisits();
+    gateway.fails = true;
+    await controller.moveWeek(1);
+    expect(controller.errorMessage, 'Sin conexión');
+    gateway.fails = false;
+    await controller.selectDay(
+      controller.days.firstWhere((day) => day != controller.selectedDay),
+    );
+    expect(controller.errorMessage, isNull);
+  });
+
+  test('la visita en curso aparece aunque se vea otra semana', () async {
+    final tracking = FakeTrackingGateway();
+    final controller = await _activeController(tracking);
+    tracking.closedStatus = 'IN_PROGRESS';
+    await controller.loadVisits(day: DateTime(2030, 1, 9));
+    expect(controller.activeVisit?.visit.id, pendingVisit.id);
   });
 
   test('la nota de la app conserva la que ya tenía la visita', () {
@@ -288,6 +363,9 @@ class FakeVisitGateway implements VisitGateway {
   FakeVisitGateway(this.visits);
 
   final List<MedicalVisit> visits;
+  int requests = 0;
+  bool fails = false;
+  Future<void>? wait;
   DateTime? start;
   DateTime? end;
   WorkPlan? plan = const WorkPlan();
@@ -304,6 +382,9 @@ class FakeVisitGateway implements VisitGateway {
   }) async {
     this.start = start;
     this.end = end;
+    requests++;
+    if (wait case final wait?) await wait;
+    if (fails) throw const VisitException('Sin conexión');
     return visits;
   }
 }
