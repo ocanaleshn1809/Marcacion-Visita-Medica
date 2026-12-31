@@ -10,11 +10,16 @@ import 'features/auth/data/session_store.dart';
 import 'features/auth/presentation/auth_controller.dart';
 import 'features/auth/presentation/login_screen.dart';
 import 'features/home/presentation/home_screen.dart';
+import 'features/update/data/app_release_api.dart';
+import 'features/update/presentation/app_update_controller.dart';
+import 'features/update/presentation/app_update_layer.dart';
 
 class MercuriusApp extends StatefulWidget {
-  const MercuriusApp({super.key, this.authController});
+  const MercuriusApp({super.key, this.authController, this.updateController});
 
+  /// Solo para pruebas; la app crea los suyos y siempre cierra el de versiones.
   final AuthController? authController;
+  final AppUpdateController? updateController;
 
   @override
   State<MercuriusApp> createState() => _MercuriusAppState();
@@ -24,6 +29,7 @@ class _MercuriusAppState extends State<MercuriusApp> {
   static const _minimumLaunchTime = Duration(milliseconds: 480);
   late final AuthController _authController;
   late final bool _ownsController;
+  late final AppUpdateController _updates;
   Timer? _launchTimer;
   bool _showLaunch = true;
 
@@ -38,6 +44,14 @@ class _MercuriusAppState extends State<MercuriusApp> {
           sessionStore: const SecureSessionStore(),
         );
     _authController.initialize();
+    // Antes de crear MaterialApp: así atiende «Atrás» primero.
+    _updates =
+        widget.updateController ??
+        AppUpdateController(
+          gateway: AppReleaseApi(),
+          store: const SecureAnnouncedVersionStore(),
+        );
+    _updates.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _launchTimer = Timer(_minimumLaunchTime, () {
@@ -50,6 +64,7 @@ class _MercuriusAppState extends State<MercuriusApp> {
   void dispose() {
     _launchTimer?.cancel();
     if (_ownsController) _authController.dispose();
+    _updates.dispose();
     super.dispose();
   }
 
@@ -65,7 +80,7 @@ class _MercuriusAppState extends State<MercuriusApp> {
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
-        child: child!,
+        child: AppUpdateLayer(controller: _updates, child: child!),
       ),
       home: ListenableBuilder(
         listenable: _authController,
@@ -73,7 +88,10 @@ class _MercuriusAppState extends State<MercuriusApp> {
           if (_showLaunch) return const _LaunchScreen();
           return switch (_authController.status) {
             AuthStatus.initializing => const _LaunchScreen(),
-            AuthStatus.authenticated => HomeScreen(controller: _authController),
+            AuthStatus.authenticated => HomeScreen(
+              controller: _authController,
+              updates: _updates,
+            ),
             // El acceso se queda claro, como en Interactive Core.
             _ => Theme(
               data: AppTheme.light,

@@ -16,6 +16,21 @@ Para usar otro entorno sin modificar el código:
 flutter run --dart-define=API_BASE_URL=https://servidor.example/api/v1
 ```
 
+## Avisar que hay una versión nueva
+
+1. Sube la versión en `pubspec.yaml` y en `AppConfig.appVersion` (una prueba
+   revisa que coincidan), compila y publica el APK. Fírmalo siempre con la
+   misma clave: con otra, Android no lo instala encima.
+2. En las variables del backend de Interactive Core:
+   - `MOBILE_APP_VERSION`: la versión publicada. Quien tenga una anterior ve un
+     aviso pequeño una sola vez y un botón para actualizar en la pantalla
+     principal.
+   - `MOBILE_APP_DOWNLOAD_URL`: enlace `https` de descarga.
+   - `MOBILE_APP_MIN_VERSION`: solo si es urgente. Las versiones anteriores a
+     esta no pueden seguir sin actualizar.
+3. Reinicia el backend. La app consulta `GET /mobile-app/version` al abrir, al
+   volver a ella y cada 5 minutos. Con las variables vacías no avisa nada.
+
 ## Módulo disponible
 
 - Login mediante `POST /auth/login`.

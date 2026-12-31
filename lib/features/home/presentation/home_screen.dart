@@ -10,6 +10,8 @@ import '../../auth/data/session_client.dart';
 import '../../auth/domain/session_identity.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/session_expired_dialog.dart';
+import '../../update/presentation/app_update_controller.dart';
+import '../../update/presentation/app_update_layer.dart';
 import '../../visits/data/location_service.dart';
 import '../../visits/data/tracking_api.dart';
 import '../../visits/data/tracking_store.dart';
@@ -26,9 +28,15 @@ import '../../visits/presentation/visit_schedule.dart';
 import '../../visits/presentation/work_plan_card.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.controller, this.visitController});
+  const HomeScreen({
+    super.key,
+    required this.controller,
+    this.updates,
+    this.visitController,
+  });
 
   final AuthController controller;
+  final AppUpdateController? updates;
 
   /// Solo para pruebas; la app crea el suyo.
   final VisitController? visitController;
@@ -183,7 +191,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: SafeArea(
         top: false,
         child: ListenableBuilder(
-          listenable: _visitController,
+          listenable: Listenable.merge([_visitController, widget.updates]),
           builder: (context, _) => RefreshIndicator(
             onRefresh: _visitController.loadVisits,
             child: CustomScrollView(
@@ -200,6 +208,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
+                if (widget.updates?.downloadUrl case final uri?)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                    sliver: SliverToBoxAdapter(child: UpdateButton(uri: uri)),
+                  ),
                 if (_visitController.errorMessage case final message?)
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
