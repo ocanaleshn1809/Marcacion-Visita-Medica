@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 
+import 'app_motion.dart';
+
+/// Entrada de un contenido: aparece y sube unos píxeles hasta su lugar.
 class FlowEntrance extends StatelessWidget {
   const FlowEntrance({
     super.key,
     required this.child,
-    this.distance = 8,
-    this.duration = const Duration(milliseconds: 320),
+    this.distance = AppMotion.contentDistance,
+    this.duration = AppMotion.content,
     this.delay = Duration.zero,
   });
-
-  static const curve = Cubic(.22, 1, .36, 1);
 
   final Widget child;
   final double distance;
@@ -26,10 +27,12 @@ class FlowEntrance extends StatelessWidget {
       child: child,
       builder: (context, elapsed, child) {
         final time = elapsed - delay.inMilliseconds;
-        final slide = curve.transform(
+        final slide = AppMotion.enter.transform(
           (time / duration.inMilliseconds).clamp(0.0, 1.0),
         );
-        final opacity = curve.transform((time / 150).clamp(0.0, 1.0));
+        final opacity = AppMotion.enter.transform(
+          (time / AppMotion.screen.inMilliseconds).clamp(0.0, 1.0),
+        );
         return Opacity(
           opacity: opacity,
           alwaysIncludeSemantics: true,

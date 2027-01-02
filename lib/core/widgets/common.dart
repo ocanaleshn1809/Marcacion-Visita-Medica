@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_theme.dart';
+import '../theme/flow_entrance.dart';
 
 /// Tarjeta común: blanca, borde gris, esquinas de 12 y sombra ligera.
 class SurfaceCard extends StatelessWidget {
@@ -172,37 +174,42 @@ class InsetPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: context.colors.surfaceInset,
-        borderRadius: BorderRadius.circular(AppRadius.control),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final (index, child) in children.indexed) ...[
-            if (index > 0) const SizedBox(height: 12),
-            child,
+    return FlowEntrance(
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: context.colors.surfaceInset,
+          borderRadius: BorderRadius.circular(AppRadius.control),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (index, child) in children.indexed) ...[
+              if (index > 0) const SizedBox(height: 12),
+              child,
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
-/// Rótulo gris arriba y valor debajo; «—» si no hay dato.
+/// Rótulo gris arriba y valor debajo; «—» si no hay dato. Con [icon], va en un
+/// recuadro a la izquierda, como en los detalles de Interactive Core.
 class InfoField extends StatelessWidget {
   const InfoField({
     super.key,
     required this.label,
     required this.value,
+    this.icon,
     this.selectable = false,
   });
 
   final String label;
   final String? value;
+  final IconData? icon;
   final bool selectable;
 
   @override
@@ -213,7 +220,7 @@ class InfoField extends StatelessWidget {
       fontWeight: FontWeight.w500,
     );
     final text = value ?? '—';
-    return Column(
+    final field = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
@@ -225,6 +232,22 @@ class InfoField extends StatelessWidget {
           SelectableText(text, style: style)
         else
           Text(text, style: style),
+      ],
+    );
+    if (icon == null) return field;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: context.colors.brandSurface,
+            borderRadius: BorderRadius.circular(AppRadius.control),
+          ),
+          child: Icon(icon, size: 18, color: context.colors.brandInk),
+        ),
+        const SizedBox(width: 12),
+        Expanded(child: field),
       ],
     );
   }
@@ -360,8 +383,35 @@ class EmptyState extends StatelessWidget {
 }
 
 /// Silueta de las tarjetas mientras cargan las visitas.
-class VisitListSkeleton extends StatelessWidget {
+class VisitListSkeleton extends StatefulWidget {
   const VisitListSkeleton({super.key});
+
+  @override
+  State<VisitListSkeleton> createState() => _VisitListSkeletonState();
+}
+
+class _VisitListSkeletonState extends State<VisitListSkeleton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _shimmer = AnimationController(
+    vsync: this,
+    duration: AppMotion.shimmer,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _shimmer.reset();
+    } else if (!_shimmer.isAnimating) {
+      _shimmer.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _shimmer.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -371,19 +421,19 @@ class VisitListSkeleton extends StatelessWidget {
       child: Column(
         children: [
           for (var i = 0; i < 3; i++)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 12),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
               child: SurfaceCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _Bone(width: 96, height: 14),
+                    _Bone(_shimmer, width: 96, height: 14),
                     SizedBox(height: 14),
-                    _Bone(width: 200, height: 18),
+                    _Bone(_shimmer, width: 200, height: 18),
                     SizedBox(height: 12),
-                    _Bone(width: 150, height: 12),
+                    _Bone(_shimmer, width: 150, height: 12),
                     SizedBox(height: 18),
-                    _Bone(width: double.infinity, height: 48),
+                    _Bone(_shimmer, width: double.infinity, height: 48),
                   ],
                 ),
               ),
@@ -395,20 +445,34 @@ class VisitListSkeleton extends StatelessWidget {
 }
 
 class _Bone extends StatelessWidget {
-  const _Bone({required this.width, required this.height});
+  const _Bone(this.shimmer, {required this.width, required this.height});
 
+  final Animation<double> shimmer;
   final double width;
   final double height;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: context.colors.border,
-        borderRadius: BorderRadius.circular(AppRadius.control),
-      ),
+    final base = context.colors.border;
+    final light = Color.lerp(base, context.colors.surface, .55)!;
+    return AnimatedBuilder(
+      animation: shimmer,
+      builder: (context, _) {
+        // El destello cruza de izquierda a derecha; en reposo queda fuera.
+        final center = -2.4 + 4.8 * Curves.easeInOut.transform(shimmer.value);
+        return Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment(center - 1, 0),
+              end: Alignment(center + 1, 0),
+              colors: [base, light, base],
+            ),
+            borderRadius: BorderRadius.circular(AppRadius.control),
+          ),
+        );
+      },
     );
   }
 }
@@ -427,21 +491,23 @@ class InfoNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (ink, surface) = StatusTone.warning.of(context.colors);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: surface,
-        borderRadius: BorderRadius.circular(AppRadius.control),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 20, color: ink),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(message, style: TextStyle(color: ink, fontSize: 14)),
-          ),
-        ],
+    return FlowEntrance(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(AppRadius.control),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 20, color: ink),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(message, style: TextStyle(color: ink, fontSize: 14)),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -552,7 +618,8 @@ void showNotice(GlobalKey key) {
     if (key.currentContext case final context? when context.mounted) {
       Scrollable.ensureVisible(
         context,
-        duration: const Duration(milliseconds: 240),
+        duration: AppMotion.of(context, AppMotion.content),
+        curve: AppMotion.enter,
       );
     }
   });

@@ -43,7 +43,7 @@ void main() {
         eventId: 5,
         reasonId: 2,
         rating: 4,
-        notes: mobileCompletionNote,
+        notes: 'Pidió muestras',
       ),
     );
 
@@ -53,7 +53,7 @@ void main() {
     expect(body['status'], 'Completada');
     expect(body['event'], 5);
     expect(body['effectiveness'], 2);
-    expect(body['notes'], mobileCompletionNote);
+    expect(body['notes'], 'Pidió muestras');
     expect(body['doctor_evaluation'], {'rating': 4, 'comments': ''});
     expect(body['start_date_real'], startsWith('2026-12-29T10:00'));
     expect(body['end_date_real'], startsWith('2026-12-29T10:30'));
@@ -151,6 +151,6 @@ void main() {
     expect(form.events, {5: 'Entrega de material promocional'});
     expect(form.eventId, isNull);
     expect(form.isPending, isTrue);
-    expect(form.notes, 'Llevar muestras\n$mobileCompletionNote');
+    expect(form.closingComment, 'Llevar muestras');
   });
 }

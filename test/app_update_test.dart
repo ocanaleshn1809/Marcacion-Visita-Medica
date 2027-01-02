@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mercurius/app.dart';
 import 'package:mercurius/core/config/app_config.dart';
+import 'package:mercurius/core/theme/app_theme.dart';
 import 'package:mercurius/features/auth/presentation/auth_controller.dart';
 import 'package:mercurius/features/auth/presentation/login_screen.dart';
 import 'package:mercurius/features/update/data/app_release_api.dart';
@@ -159,6 +160,7 @@ void main() {
     gateway.release = release('1.2.0');
     await updates.check();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text(notice));
     await tester.pump();
     expect(find.text(notice), findsNothing);
@@ -248,12 +250,15 @@ void main() {
     mockLauncher(tester, (_) => false);
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.light,
         home: Scaffold(
-          body: UpdateButton(uri: Uri.parse('https://descargas.example/a.apk')),
+          body: UpdateSection(
+            uri: Uri.parse('https://descargas.example/a.apk'),
+          ),
         ),
       ),
     );
-    await tester.tap(find.text('Actualizar Core Visit Point'));
+    await tester.tap(find.text('Actualizar'));
     await tester.pump();
     await tester.pump();
     expect(find.textContaining('No se pudo abrir la descarga'), findsOneWidget);

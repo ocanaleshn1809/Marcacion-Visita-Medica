@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/flow_entrance.dart';
 import '../../../core/utils/format_dates.dart';
 import '../../../core/widgets/common.dart';
@@ -91,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _onSessionChanged() {
     if (!widget.controller.isSessionExpired || _expiredShown) return;
     _expiredShown = true;
-    showDialog<void>(
+    showAppDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => SessionExpiredDialog(
@@ -119,21 +120,21 @@ class _HomeScreenState extends State<HomeScreen> {
       // El aviso sale arriba de la lista: se sube para que se vea.
       _scrollController.animateTo(
         0,
-        duration: const Duration(milliseconds: 320),
-        curve: FlowEntrance.curve,
+        duration: AppMotion.content,
+        curve: AppMotion.enter,
       );
     }
   }
 
   Future<void> _finishVisit() async {
     if (_visitController.activeVisit == null) return;
-    final summary = await showDialog<VisitSummary>(
+    final summary = await showAppDialog<VisitSummary>(
       context: context,
       barrierDismissible: false,
       builder: (context) => FinishVisitDialog(controller: _visitController),
     );
     if (!mounted || summary == null) return;
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       builder: (context) => _VisitSummaryDialog(
         summary: summary,
@@ -143,7 +144,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _rescheduleVisit(MedicalVisit visit) async {
-    final newStart = await showDialog<DateTime>(
+    final newStart = await showAppDialog<DateTime>(
       context: context,
       barrierDismissible: false,
       builder: (context) =>
@@ -168,7 +169,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return parts.isEmpty ? null : 'Visitas ${parts.join(', ')}';
   }
 
-  Future<void> _showDetails(MedicalVisit visit) => showDialog<void>(
+  Future<void> _showDetails(MedicalVisit visit) => showAppDialog<void>(
     context: context,
     builder: (context) => visit.event == null
         ? VisitDetailsDialog(controller: _visitController, visit: visit)
@@ -201,17 +202,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
                   sliver: SliverToBoxAdapter(
-                    child: _UserCard(
-                      name: _identity.displayName,
-                      profile: _profile,
-                      schedule: _schedule,
+                    child: FlowEntrance(
+                      child: _UserCard(
+                        name: _identity.displayName,
+                        profile: _profile,
+                        schedule: _schedule,
+                      ),
                     ),
                   ),
                 ),
                 if (widget.updates?.downloadUrl case final uri?)
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                    sliver: SliverToBoxAdapter(child: UpdateButton(uri: uri)),
+                    sliver: SliverToBoxAdapter(
+                      child: FlowEntrance(child: UpdateSection(uri: uri)),
+                    ),
                   ),
                 if (_visitController.errorMessage case final message?)
                   SliverPadding(
@@ -234,8 +239,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     sliver: SliverToBoxAdapter(
                       child: FlowEntrance(
                         key: ValueKey(active.visit.id),
-                        duration: const Duration(milliseconds: 480),
-                        distance: 24,
+                        duration: AppMotion.emphasis,
+                        distance: AppMotion.emphasisDistance,
                         child: _ActiveVisitCard(
                           active: active,
                           limitLabel: _visitController.limits.endLabel,
@@ -253,10 +258,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
                       sliver: SliverToBoxAdapter(
-                        child: WorkPlanCard(
-                          plan: plan,
-                          isWorkDay: plan.limits.isWorkDay(
-                            _visitController.now(),
+                        child: FlowEntrance(
+                          child: WorkPlanCard(
+                            plan: plan,
+                            isWorkDay: plan.limits.isWorkDay(
+                              _visitController.now(),
+                            ),
                           ),
                         ),
                       ),
@@ -306,12 +313,15 @@ class _HomeScreenState extends State<HomeScreen> {
       return [
         SliverFillRemaining(
           hasScrollBody: false,
-          child: EmptyState(
-            icon: Icons.event_available_outlined,
-            title: isToday
-                ? 'No tienes visitas ni eventos para hoy'
-                : 'No tienes visitas ni eventos para este día',
-            message: 'Desliza hacia abajo para actualizar.',
+          child: FlowEntrance(
+            key: ValueKey(day),
+            child: EmptyState(
+              icon: Icons.event_available_outlined,
+              title: isToday
+                  ? 'No tienes visitas ni eventos para hoy'
+                  : 'No tienes visitas ni eventos para este día',
+              message: 'Desliza hacia abajo para actualizar.',
+            ),
           ),
         ),
       ];
@@ -332,10 +342,13 @@ class _HomeScreenState extends State<HomeScreen> {
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         sliver: SliverToBoxAdapter(
-          child: _SectionHeader(
-            title: isToday ? 'Agenda de hoy' : formatFullWeekdayDate(day),
-            events: visits.where((visit) => visit.event != null).length,
-            total: visits.length,
+          child: FlowEntrance(
+            key: ValueKey(day),
+            child: _SectionHeader(
+              title: isToday ? 'Agenda de hoy' : formatFullWeekdayDate(day),
+              events: visits.where((visit) => visit.event != null).length,
+              total: visits.length,
+            ),
           ),
         ),
       ),
@@ -348,7 +361,7 @@ class _HomeScreenState extends State<HomeScreen> {
             final visit = visits[index];
             return FlowEntrance(
               key: ValueKey(visit.id),
-              delay: Duration(milliseconds: (index % 3) * 60),
+              delay: AppMotion.stagger * (index % 3),
               child: _VisitCard(
                 visit: visit,
                 canStart:
@@ -734,15 +747,25 @@ class _ActiveVisitCard extends StatelessWidget {
           InsetPanel(
             children: [
               InfoField(
+                icon: Icons.schedule_rounded,
                 label: 'Horario programado',
                 value: plannedRange(active.visit),
               ),
-              InfoField(label: 'Inicio', value: formatTime(active.startedAt)),
-              if (limitLabel case final limit?)
-                InfoField(label: 'Hora límite para completarla', value: limit),
               InfoField(
+                icon: Icons.play_circle_outline_rounded,
+                label: 'Inicio',
+                value: formatTime(active.startedAt),
+              ),
+              if (limitLabel case final limit?)
+                InfoField(
+                  icon: Icons.timer_off_outlined,
+                  label: 'Hora límite para completarla',
+                  value: limit,
+                ),
+              InfoField(
+                icon: Icons.place_outlined,
                 label: 'Ubicación inicial',
-                value: _coordinates(active.startLocation),
+                value: 'Registrada',
               ),
             ],
           ),
@@ -790,36 +813,62 @@ class _VisitSummaryDialog extends StatelessWidget {
           children: [
             InsetPanel(
               children: [
-                InfoField(label: 'Médico', value: summary.visit.doctorName),
-                InfoField(label: 'Visitador', value: visitorName),
+                InfoField(
+                  icon: Icons.person_outline_rounded,
+                  label: 'Médico',
+                  value: summary.visit.doctorName,
+                ),
+                InfoField(
+                  icon: Icons.badge_outlined,
+                  label: 'Visitador',
+                  value: visitorName,
+                ),
               ],
             ),
             const SizedBox(height: 10),
             InsetPanel(
               children: [
                 InfoField(
+                  icon: Icons.play_circle_outline_rounded,
                   label: 'Inicio',
                   value: formatDateTime(summary.startedAt),
                 ),
                 InfoField(
+                  icon: Icons.stop_circle_outlined,
                   label: 'Final',
                   value: formatDateTime(summary.finishedAt),
                 ),
-                InfoField(label: 'Duración', value: formatDuration(duration)),
+                InfoField(
+                  icon: Icons.timer_outlined,
+                  label: 'Duración',
+                  value: formatDuration(duration),
+                ),
               ],
             ),
+            if (summary.closingComment case final comment?) ...[
+              const SizedBox(height: 10),
+              InsetPanel(
+                children: [
+                  InfoField(
+                    icon: Icons.sticky_note_2_outlined,
+                    label: 'Comentario de cierre',
+                    value: comment,
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
             InsetPanel(
               children: [
                 InfoField(
+                  icon: Icons.place_outlined,
                   label: 'Ubicación inicial',
-                  value: _coordinates(summary.startLocation),
-                  selectable: true,
+                  value: 'Registrada',
                 ),
                 InfoField(
+                  icon: Icons.flag_outlined,
                   label: 'Ubicación final',
-                  value: _coordinates(summary.endLocation),
-                  selectable: true,
+                  value: 'Registrada',
                 ),
               ],
             ),
@@ -903,8 +952,8 @@ class _PulseDot extends StatelessWidget {
             ? dot
             : TweenAnimationBuilder<double>(
                 tween: Tween(begin: 0, end: 1),
-                duration: const Duration(milliseconds: 680),
-                curve: Curves.easeOut,
+                duration: AppMotion.brand,
+                curve: AppMotion.enter,
                 child: dot,
                 builder: (context, progress, child) => Stack(
                   alignment: Alignment.center,
@@ -939,10 +988,4 @@ String? _recordedRange(MedicalVisit visit) {
     return null;
   }
   return 'Marcación: ${formatTime(start)} – ${formatTime(end)}';
-}
-
-String _coordinates(GeoPoint point) {
-  return '${point.latitude.toStringAsFixed(6)}, '
-      '${point.longitude.toStringAsFixed(6)} '
-      '(±${point.accuracy.toStringAsFixed(0)} m)';
 }

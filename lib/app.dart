@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'core/theme/app_motion.dart';
 import 'core/theme/app_theme.dart';
+import 'core/theme/flow_entrance.dart';
 import 'core/theme/visitflow_loader.dart';
 import 'features/auth/data/auth_api.dart';
 import 'features/auth/data/session_store.dart';
@@ -26,7 +28,7 @@ class MercuriusApp extends StatefulWidget {
 }
 
 class _MercuriusAppState extends State<MercuriusApp> {
-  static const _minimumLaunchTime = Duration(milliseconds: 480);
+  static const _minimumLaunchTime = AppMotion.emphasis;
   late final AuthController _authController;
   late final bool _ownsController;
   late final AppUpdateController _updates;
@@ -88,20 +90,36 @@ class _MercuriusAppState extends State<MercuriusApp> {
           if (_showLaunch) return const _LaunchScreen();
           return switch (_authController.status) {
             AuthStatus.initializing => const _LaunchScreen(),
-            AuthStatus.authenticated => HomeScreen(
-              controller: _authController,
-              updates: _updates,
+            AuthStatus.authenticated => _ScreenEntrance(
+              key: const ValueKey('home'),
+              child: HomeScreen(controller: _authController, updates: _updates),
             ),
             // El acceso se queda claro, como en Interactive Core.
-            _ => Theme(
-              data: AppTheme.light,
-              child: LoginScreen(controller: _authController),
+            _ => _ScreenEntrance(
+              key: const ValueKey('login'),
+              child: Theme(
+                data: AppTheme.light,
+                child: LoginScreen(controller: _authController),
+              ),
             ),
           };
         },
       ),
     );
   }
+}
+
+/// Fundido corto al cambiar de pantalla, sin dejar un fondo vacío.
+class _ScreenEntrance extends StatelessWidget {
+  const _ScreenEntrance({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Theme.of(context).scaffoldBackgroundColor,
+    child: FlowEntrance(duration: AppMotion.screen, distance: 0, child: child),
+  );
 }
 
 class _LaunchScreen extends StatelessWidget {

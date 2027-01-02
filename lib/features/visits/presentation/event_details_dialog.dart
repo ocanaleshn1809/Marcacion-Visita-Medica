@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/theme/flow_entrance.dart';
 import '../../../core/utils/format_dates.dart';
 import '../../../core/widgets/common.dart';
 import '../data/visit_api.dart';
@@ -71,27 +72,39 @@ class _EventDetailsDialogState extends State<EventDetailsDialog> {
               InsetPanel(
                 children: [
                   InfoField(
+                    icon: Icons.event_note_outlined,
                     label: 'Tipo de evento',
                     value: visit.event?.typeName,
                   ),
-                  InfoField(label: 'Estado', value: visit.status),
+                  InfoField(
+                    icon: Icons.monitor_heart_outlined,
+                    label: 'Estado',
+                    value: visit.status,
+                  ),
                   if (visit.isMultiDay) ...[
                     InfoField(
+                      icon: Icons.calendar_today_outlined,
                       label: 'Desde',
                       value: formatDateTime(visit.plannedStart!),
                     ),
                     InfoField(
+                      icon: Icons.event_available_outlined,
                       label: 'Hasta',
                       value: formatDateTime(visit.plannedEnd!),
                     ),
                   ] else ...[
                     InfoField(
+                      icon: Icons.calendar_today_outlined,
                       label: 'Fecha',
                       value: visit.plannedStart == null
                           ? null
                           : formatFullWeekdayDate(visit.plannedStart!),
                     ),
-                    InfoField(label: 'Horario', value: plannedRange(visit)),
+                    InfoField(
+                      icon: Icons.schedule_rounded,
+                      label: 'Horario',
+                      value: plannedRange(visit),
+                    ),
                   ],
                 ],
               ),
@@ -101,24 +114,33 @@ class _EventDetailsDialogState extends State<EventDetailsDialog> {
               else if (details == null)
                 const LoadingLine('Cargando detalles…')
               else
-                InsetPanel(
-                  children: [
-                    InfoField(
-                      label: 'Cuenta para el KPI',
-                      value: details.appliesToKpi ? 'Sí' : 'No',
-                    ),
-                    if (details.ballotDescription case final description?)
+                FlowEntrance(
+                  child: InsetPanel(
+                    children: [
                       InfoField(
-                        label: 'Descripción de la boleta',
-                        value: description,
+                        icon: Icons.check_circle_outline_rounded,
+                        label: 'Cuenta para el KPI',
+                        value: details.appliesToKpi ? 'Sí' : 'No',
                       ),
-                    if (details.attachment case final attachment?)
-                      InfoField(label: 'Archivo adjunto', value: attachment),
-                    InfoField(
-                      label: 'Notas',
-                      value: details.notes ?? 'Sin notas',
-                    ),
-                  ],
+                      if (details.ballotDescription case final description?)
+                        InfoField(
+                          icon: Icons.description_outlined,
+                          label: 'Descripción de la boleta',
+                          value: description,
+                        ),
+                      if (details.attachment case final attachment?)
+                        InfoField(
+                          icon: Icons.attach_file_rounded,
+                          label: 'Archivo adjunto',
+                          value: attachment,
+                        ),
+                      InfoField(
+                        icon: Icons.sticky_note_2_outlined,
+                        label: 'Notas',
+                        value: details.notes ?? 'Sin notas',
+                      ),
+                    ],
+                  ),
                 ),
             ],
           ),

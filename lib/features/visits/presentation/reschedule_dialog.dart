@@ -183,7 +183,11 @@ class _RescheduleDialogState extends State<RescheduleDialog> {
                 ],
                 InsetPanel(
                   children: [
-                    InfoField(label: 'Médico', value: widget.visit.doctorName),
+                    InfoField(
+                      icon: Icons.person_outline_rounded,
+                      label: 'Médico',
+                      value: widget.visit.doctorName,
+                    ),
                   ],
                 ),
                 const SizedBox(height: 16),

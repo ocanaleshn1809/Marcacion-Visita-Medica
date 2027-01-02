@@ -1,6 +1,3 @@
-/// Nota con la que quedan en Interactive Core las visitas completadas aquí.
-const mobileCompletionNote = 'Completado por medio de la aplicación móvil';
-
 /// Razón de efectividad, con el nivel al que pertenece.
 class EffectivenessReason {
   const EffectivenessReason({
@@ -48,7 +45,9 @@ class CompletionForm {
     for (final reason in reasons) reason.levelId: reason.levelName,
   };
 
-  String get notes => completionNotes(currentNotes);
+  /// Texto que ya tenía la visita: se sigue editando al cerrarla, como en
+  /// Interactive Core.
+  String get closingComment => currentNotes?.trim() ?? '';
 }
 
 /// Evaluación que Interactive Core exige al completar una visita.
@@ -66,24 +65,12 @@ class VisitEvaluation {
   static const minComment = 10;
   static const maxComment = 500;
 
+  /// El mismo límite del comentario de cierre en Interactive Core.
+  static const maxClosingComment = 200;
+
   final int eventId;
   final int reasonId;
   final int rating;
   final String notes;
   final String comments;
-}
-
-/// Conserva la nota que ya tenía la visita y agrega la de la app, sin pasar
-/// de los 300 caracteres que admite el servidor.
-String completionNotes(String? current) {
-  const maxLength = 300;
-  final existing = current?.trim() ?? '';
-  if (existing.isEmpty) return mobileCompletionNote;
-  if (existing.contains(mobileCompletionNote)) return existing;
-  const suffix = '\n$mobileCompletionNote';
-  final room = maxLength - suffix.length;
-  final kept = existing.length > room
-      ? existing.substring(0, room).trimRight()
-      : existing;
-  return '$kept$suffix';
 }

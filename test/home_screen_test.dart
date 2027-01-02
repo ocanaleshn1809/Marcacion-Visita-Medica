@@ -120,7 +120,21 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> evaluate(WidgetTester tester, {required int stars}) async {
+  Future<void> writeClosing(WidgetTester tester, String text) async {
+    final field = find.widgetWithText(
+      TextField,
+      'Resultados, acuerdos o pendientes de la visita',
+    );
+    await tester.ensureVisible(field);
+    await tester.enterText(field, text);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> evaluate(
+    WidgetTester tester, {
+    required int stars,
+    String? comment = 'Pidió muestras',
+  }) async {
     await tapText(tester, 'Finalizar visita');
     await tapText(tester, 'Selecciona el tipo de evento');
     await tapText(tester, 'Entrega de regalos');
@@ -133,6 +147,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(star);
     await tester.pumpAndSettle();
+    if (comment != null) await writeClosing(tester, comment);
   }
 
   testWidgets('completa la visita con la evaluación y la nota de la app', (
@@ -140,8 +155,11 @@ void main() {
   ) async {
     final visits = await openActiveVisit(tester);
 
-    await evaluate(tester, stars: 4);
-    expect(find.text(mobileCompletionNote), findsOneWidget);
+    await evaluate(tester, stars: 4, comment: null);
+    await tapText(tester, 'Completar');
+    expect(find.text('Escribe el comentario de cierre.'), findsOneWidget);
+    expect(tracking.completed, isNull);
+    await writeClosing(tester, 'Pidió muestras');
     await tapText(tester, 'Completar');
 
     expect(visits.activeVisit, isNull);
@@ -149,7 +167,10 @@ void main() {
     expect(tracking.completed?.eventId, 3);
     expect(tracking.completed?.reasonId, 2);
     expect(tracking.completed?.rating, 4);
-    expect(tracking.completed?.notes, mobileCompletionNote);
+    const comment = 'Pidió muestras';
+    expect(tracking.completed?.notes, comment);
+    expect(find.text('Comentario de cierre'), findsOneWidget);
+    expect(find.text(comment), findsOneWidget);
   });
 
   testWidgets('no deja completar sin evaluación', (tester) async {
@@ -172,7 +193,10 @@ void main() {
     await tapText(tester, 'Completar');
     expect(tracking.completed, isNull);
 
-    await tester.enterText(find.byType(TextField), 'No permitió la entrada');
+    await tester.enterText(
+      find.byType(TextField).first,
+      'No permitió la entrada',
+    );
     await tapText(tester, 'Completar');
     expect(tracking.completed?.comments, 'No permitió la entrada');
   });
@@ -215,7 +239,7 @@ void main() {
     await openHome(tester);
 
     await tapText(tester, 'Reagendar');
-    await tester.enterText(find.byType(TextField), 'El médico no estaba');
+    await tester.enterText(find.byType(TextField).first, 'El médico no estaba');
     await tapText(tester, 'Reagendar');
 
     expect(tracking.rescheduled?.reason, 'El médico no estaba');
@@ -255,7 +279,7 @@ void main() {
     final visits = await openHome(tester);
 
     await tapText(tester, 'Reagendar');
-    await tester.enterText(find.byType(TextField), 'El médico no estaba');
+    await tester.enterText(find.byType(TextField).first, 'El médico no estaba');
     await tapText(tester, 'Reagendar');
 
     final today = visits.today;

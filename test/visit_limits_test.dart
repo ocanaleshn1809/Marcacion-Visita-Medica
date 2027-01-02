@@ -20,7 +20,8 @@ import 'visit_flow_test.dart'
         FakeLocationGateway,
         FakeTrackingGateway,
         FakeTrackingStore,
-        FakeVisitGateway;
+        FakeVisitGateway,
+        evaluation;
 
 /// Lunes a viernes, de 08:00 a 21:00.
 const _limits = VisitLimits(
@@ -191,6 +192,42 @@ void main() {
     await controller.loadVisits();
     expect(controller.errorMessage, isNull);
     expect(await controller.startVisit(controller.visits.single), isTrue);
+  });
+
+  test('no completa si el horario terminó mientras llenaba', () async {
+    final clock = _Clock(_tuesday(20, 50));
+    final controller = controllerAt(clock);
+    await controller.loadVisits();
+    await controller.startVisit(controller.visits.single);
+
+    clock.value = _tuesday(21, 1);
+    expect(await controller.finishVisit(evaluation), isNull);
+    expect(controller.takeError(), contains('08:00 a 21:00'));
+    expect(tracking.completed, isNull);
+    expect(controller.activeVisit, isNotNull);
+
+    clock.value = _tuesday(21);
+    expect(await controller.finishVisit(evaluation), isNotNull);
+  });
+
+  test('sin horario tampoco completa una visita iniciada otro día', () async {
+    final clock = _Clock(_tuesday(22));
+    final controller = controllerAt(clock, limits: null);
+    await controller.loadVisits();
+    await controller.startVisit(controller.visits.single);
+    expect(controller.completionBlock, isNull);
+    clock.value = DateTime(2026, 12, 30, 0, 5);
+    expect(controller.completionBlock, contains('otro día'));
+  });
+
+  testWidgets('el visitador no ve las coordenadas', (tester) async {
+    final visits = await openHome(tester, _Clock(_tuesday(10)));
+    await visits.startVisit(visits.visits.single);
+    await tester.pumpAndSettle();
+    expect(find.text('Ubicación inicial'), findsOneWidget);
+    expect(find.text('Registrada'), findsOneWidget);
+    expect(find.textContaining('14.07'), findsNothing);
+    expect(find.textContaining('87.19'), findsNothing);
   });
 
   testWidgets('muestra el horario y ofrece iniciar al abrir', (tester) async {

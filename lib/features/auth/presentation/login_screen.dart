@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/flow_entrance.dart';
 import '../../../core/widgets/common.dart';
 import 'auth_controller.dart';
@@ -67,6 +68,10 @@ class _LoginScreenState extends State<LoginScreen>
 
     if (widget.controller.status == AuthStatus.selectingUnit) {
       await showModalBottomSheet<void>(
+        sheetAnimationStyle: AnimationStyle(
+          duration: AppMotion.of(context, AppMotion.content),
+          reverseDuration: AppMotion.of(context, AppMotion.quick),
+        ),
         context: context,
         isDismissible: false,
         enableDrag: false,
@@ -85,9 +90,7 @@ class _LoginScreenState extends State<LoginScreen>
     final heroHeight = typing
         ? topInset + 84
         : math.max(220.0, screen.height * .34);
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 420);
+    final duration = AppMotion.of(context, AppMotion.emphasis);
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -97,7 +100,7 @@ class _LoginScreenState extends State<LoginScreen>
             children: [
               AnimatedContainer(
                 duration: duration,
-                curve: FlowEntrance.curve,
+                curve: AppMotion.enter,
                 height: heroHeight + _sheetOverlap,
                 child: _BrandHeader(
                   compact: typing,
@@ -113,12 +116,12 @@ class _LoginScreenState extends State<LoginScreen>
                 children: [
                   AnimatedContainer(
                     duration: duration,
-                    curve: FlowEntrance.curve,
+                    curve: AppMotion.enter,
                     height: heroHeight,
                   ),
                   FlowEntrance(
-                    duration: const Duration(milliseconds: 480),
-                    distance: 24,
+                    duration: AppMotion.emphasis,
+                    distance: AppMotion.emphasisDistance,
                     child: _FormSheet(
                       shake: _shake,
                       child: _LoginForm(

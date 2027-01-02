@@ -22,6 +22,16 @@ class DoctorChange {
   final DateTime? changedAt;
 }
 
+/// Dónde se completó la visita.
+enum CompletionSource {
+  app('Aplicación móvil'),
+  web('Portal web');
+
+  const CompletionSource(this.label);
+
+  final String label;
+}
+
 /// Lo que solo se consulta al abrir una visita: cómo contactar y llegar.
 class VisitDetails {
   const VisitDetails({
@@ -31,6 +41,8 @@ class VisitDetails {
     this.clinicAddress,
     this.specialtyName,
     this.doctorChange,
+    this.notes,
+    this.completionSource,
   });
 
   factory VisitDetails.fromJson(Map<String, dynamic> json) {
@@ -49,6 +61,12 @@ class VisitDetails {
       clinicAddress: clinic is Map ? _text(clinic['address']) : null,
       specialtyName: specialty is Map ? _text(specialty['name']) : null,
       doctorChange: DoctorChange.fromJson(json['doctor_change_summary']),
+      notes: _text(json['notes']),
+      completionSource: switch (json['completion_source']) {
+        'APP' => CompletionSource.app,
+        'WEB' => CompletionSource.web,
+        _ => null,
+      },
     );
   }
 
@@ -58,6 +76,13 @@ class VisitDetails {
   final String? clinicAddress;
   final String? specialtyName;
   final DoctorChange? doctorChange;
+
+  /// En una visita completada es su comentario de cierre, se haya completado
+  /// aquí o en Interactive Core.
+  final String? notes;
+
+  /// Null si no está completada o el servidor todavía no lo informa.
+  final CompletionSource? completionSource;
 
   /// Para marcar en el teléfono; null si no hay un número que marcar.
   Uri? get callUri {

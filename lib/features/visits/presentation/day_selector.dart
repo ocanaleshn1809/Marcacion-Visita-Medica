@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/flow_entrance.dart';
 import '../../../core/utils/format_dates.dart';
 
 /// Semana del día elegido, con botones para ir a cualquier otra fecha. El punto
@@ -82,21 +84,24 @@ class DaySelector extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 4),
-        Row(
-          children: [
-            for (final (index, day) in days.indexed) ...[
-              if (index > 0) const SizedBox(width: 6),
-              Expanded(
-                child: _DayButton(
-                  day: day,
-                  label: day == today ? 'Hoy' : formatWeekday(day),
-                  count: countOf(day),
-                  isSelected: day == selected,
-                  onTap: select == null ? null : () => select(day),
+        FlowEntrance(
+          key: ValueKey(days.first),
+          child: Row(
+            children: [
+              for (final (index, day) in days.indexed) ...[
+                if (index > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: _DayButton(
+                    day: day,
+                    label: day == today ? 'Hoy' : formatWeekday(day),
+                    count: countOf(day),
+                    isSelected: day == selected,
+                    onTap: select == null ? null : () => select(day),
+                  ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ],
     );
@@ -135,6 +140,7 @@ class _DayButton extends StatelessWidget {
       excludeSemantics: true,
       onTap: onTap,
       child: Material(
+        animationDuration: AppMotion.of(context, AppMotion.quick),
         color: isSelected ? colors.brand : colors.surface,
         shape: shape,
         child: InkWell(

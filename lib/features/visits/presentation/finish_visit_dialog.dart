@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
+import '../../../core/theme/flow_entrance.dart';
 import '../../../core/utils/format_dates.dart';
 import '../../../core/widgets/common.dart';
 import '../data/visit_api.dart';
@@ -22,6 +24,7 @@ class FinishVisitDialog extends StatefulWidget {
 class _FinishVisitDialogState extends State<FinishVisitDialog> {
   late final ActiveVisit _active = widget.controller.activeVisit!;
   final _commentsController = TextEditingController();
+  final _closingController = TextEditingController();
   final _errorKey = GlobalKey();
 
   CompletionForm? _form;
@@ -44,6 +47,7 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
   @override
   void dispose() {
     _commentsController.dispose();
+    _closingController.dispose();
     super.dispose();
   }
 
@@ -61,6 +65,7 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
     setState(() {
       _form = form;
       _eventId = form?.eventId;
+      _closingController.text = form?.closingComment ?? '';
       _loadError = error;
     });
   }
@@ -90,6 +95,10 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
             '${VisitEvaluation.minComment} caracteres.'
       : null;
 
+  String? get _closingError => _closingController.text.trim().isEmpty
+      ? 'Escribe el comentario de cierre.'
+      : null;
+
   Future<void> _submit() async {
     final form = _form!;
     VisitEvaluation? evaluation;
@@ -100,6 +109,7 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
         _reasonError,
         _ratingError,
         _commentError,
+        _closingError,
       ].any((error) => error != null)) {
         setState(() => _showErrors = true);
         return;
@@ -108,7 +118,7 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
         eventId: _eventId!,
         reasonId: _reasonId!,
         rating: _rating,
-        notes: form.notes,
+        notes: _closingController.text.trim(),
         comments: _commentsController.text.trim(),
       );
     }
@@ -157,8 +167,13 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
                 ],
                 InsetPanel(
                   children: [
-                    InfoField(label: 'Médico', value: _active.visit.doctorName),
                     InfoField(
+                      icon: Icons.person_outline_rounded,
+                      label: 'Médico',
+                      value: _active.visit.doctorName,
+                    ),
+                    InfoField(
+                      icon: Icons.timer_outlined,
                       label: 'Tiempo en la visita',
                       value: formatDuration(
                         widget.controller.now().difference(_active.startedAt),
@@ -174,7 +189,12 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
                 else if (block != null)
                   InfoNotice(block)
                 else if (form.isPending)
-                  ..._evaluation(form)
+                  FlowEntrance(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: _evaluation(form),
+                    ),
+                  )
                 else if (form.isCompleted)
                   const Text(
                     'Esta visita ya se completó en Interactive Core. '
@@ -236,19 +256,21 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
     ),
     if (_levelId != null) ...[
       const SizedBox(height: 16),
-      _OptionField(
+      FlowEntrance(
         key: ValueKey(_levelId),
-        label: 'Razón',
-        hint: 'Selecciona la razón',
-        options: {
-          for (final reason in form.reasons)
-            if (reason.levelId == _levelId) reason.id: reason.name,
-        },
-        value: _reasonId,
-        errorText: _showErrors ? _reasonError : null,
-        onChanged: _isSaving
-            ? null
-            : (value) => setState(() => _reasonId = value),
+        child: _OptionField(
+          label: 'Razón',
+          hint: 'Selecciona la razón',
+          options: {
+            for (final reason in form.reasons)
+              if (reason.levelId == _levelId) reason.id: reason.name,
+          },
+          value: _reasonId,
+          errorText: _showErrors ? _reasonError : null,
+          onChanged: _isSaving
+              ? null
+              : (value) => setState(() => _reasonId = value),
+        ),
       ),
     ],
     const SizedBox(height: 16),
@@ -260,40 +282,62 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
     ),
     if (_rating > 0) ...[
       const SizedBox(height: 16),
-      MergeSemantics(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            FieldLabel(
-              _needsComment
-                  ? 'Comentarios sobre el médico'
-                  : 'Comentarios sobre el médico (opcional)',
-            ),
-            TextField(
-              controller: _commentsController,
-              enabled: !_isSaving,
-              minLines: 2,
-              maxLines: 4,
-              maxLength: VisitEvaluation.maxComment,
-              textCapitalization: TextCapitalization.sentences,
-              onChanged: (_) {
-                if (_showErrors) setState(() {});
-              },
-              decoration: InputDecoration(
-                counterText: '',
-                hintText: _needsComment
-                    ? 'Explica el motivo de la calificación'
-                    : null,
-                errorText: _showErrors ? _commentError : null,
+      FlowEntrance(
+        child: MergeSemantics(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FieldLabel(
+                _needsComment
+                    ? 'Comentarios sobre el médico'
+                    : 'Comentarios sobre el médico (opcional)',
               ),
-            ),
-          ],
+              TextField(
+                controller: _commentsController,
+                enabled: !_isSaving,
+                minLines: 2,
+                maxLines: 4,
+                maxLength: VisitEvaluation.maxComment,
+                textCapitalization: TextCapitalization.sentences,
+                onChanged: (_) {
+                  if (_showErrors) setState(() {});
+                },
+                decoration: InputDecoration(
+                  counterText: '',
+                  hintText: _needsComment
+                      ? 'Explica el motivo de la calificación'
+                      : null,
+                  errorText: _showErrors ? _commentError : null,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     ],
     const SizedBox(height: 16),
-    InsetPanel(
-      children: [InfoField(label: 'Nota de la visita', value: form.notes)],
+    MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const FieldLabel('Comentario de cierre'),
+          TextField(
+            controller: _closingController,
+            enabled: !_isSaving,
+            minLines: 2,
+            maxLines: 4,
+            maxLength: VisitEvaluation.maxClosingComment,
+            textCapitalization: TextCapitalization.sentences,
+            onChanged: (_) {
+              if (_showErrors) setState(() {});
+            },
+            decoration: InputDecoration(
+              hintText: 'Resultados, acuerdos o pendientes de la visita',
+              errorText: _showErrors ? _closingError : null,
+            ),
+          ),
+        ],
+      ),
     ),
     const SizedBox(height: 12),
     const Text(
@@ -306,7 +350,6 @@ class _FinishVisitDialogState extends State<FinishVisitDialog> {
 
 class _OptionField extends StatelessWidget {
   const _OptionField({
-    super.key,
     required this.label,
     required this.hint,
     required this.options,
@@ -404,10 +447,17 @@ class _RatingInput extends StatelessWidget {
                     height: 48,
                   ),
                   color: star <= value ? colors.brandInk : colors.textMuted,
-                  icon: Icon(
-                    star <= value
-                        ? Icons.star_rounded
-                        : Icons.star_outline_rounded,
+                  icon: AnimatedSwitcher(
+                    duration: AppMotion.of(context, AppMotion.quick),
+                    switchInCurve: AppMotion.enter,
+                    transitionBuilder: (child, animation) =>
+                        ScaleTransition(scale: animation, child: child),
+                    child: Icon(
+                      key: ValueKey(star <= value),
+                      star <= value
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                    ),
                   ),
                 ),
               ),

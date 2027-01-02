@@ -245,6 +245,41 @@ void main() {
     expect(find.text('No se pudo abrir el mapa.'), findsOneWidget);
   });
 
+  for (final (status, label, code, source) in [
+    ('Completada', 'Comentario de cierre', 'APP', 'Aplicación móvil'),
+    ('Completada', 'Comentario de cierre', 'WEB', 'Portal web'),
+    ('Pendiente', 'Notas', null, null),
+  ]) {
+    testWidgets('el detalle de una visita $status ($code) muestra «$label»', (
+      tester,
+    ) async {
+      final now = DateTime.now();
+      gateway = FakeVisitGateway([
+        MedicalVisit(
+          id: 7,
+          doctorName: 'Ana López',
+          visitorName: 'Carlos',
+          status: status,
+          plannedStart: now,
+          plannedEnd: now.add(const Duration(minutes: 30)),
+        ),
+      ]);
+      tracking.details = VisitDetails.fromJson({
+        'notes': 'Entregué los Epockets',
+        'completion_source': code,
+      });
+      await openHome(tester);
+      await tapText(tester, 'Ver detalles');
+      expect(find.text('Entregué los Epockets'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
+      expect(
+        find.text('Completada desde'),
+        source == null ? findsNothing : findsOneWidget,
+      );
+      if (source != null) expect(find.text(source), findsOneWidget);
+    });
+  }
+
   testWidgets('sin datos lo dice y no muestra botones', (tester) async {
     await openHome(tester);
     await tapText(tester, 'Ver detalles');

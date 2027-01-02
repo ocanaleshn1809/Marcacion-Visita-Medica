@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/flow_entrance.dart';
 import '../../../core/widgets/common.dart';
 import 'app_update_controller.dart';
 
@@ -45,13 +47,19 @@ class AppUpdateLayer extends StatelessWidget {
             ),
             if (urgent) ...[
               const ModalBarrier(dismissible: false, color: Colors.black54),
-              _RequiredUpdate(uri: controller.downloadUrl!),
+              FlowEntrance(
+                child: _RequiredUpdate(uri: controller.downloadUrl!),
+              ),
             ] else if (controller.isNoticeVisible)
               Align(
                 alignment: Alignment.bottomCenter,
-                child: _UpdateNotice(
-                  hasDownload: controller.downloadUrl != null,
-                  onDismiss: controller.dismissNotice,
+                child: FlowEntrance(
+                  duration: AppMotion.emphasis,
+                  distance: AppMotion.emphasisDistance,
+                  child: _UpdateNotice(
+                    hasDownload: controller.downloadUrl != null,
+                    onDismiss: controller.dismissNotice,
+                  ),
                 ),
               ),
           ],
@@ -184,25 +192,62 @@ class _RequiredUpdateState extends State<_RequiredUpdate> {
   }
 }
 
-/// Acceso permanente en el inicio mientras haya una versión nueva: el aviso
-/// pequeño solo sale una vez.
-class UpdateButton extends StatelessWidget {
-  const UpdateButton({super.key, required this.uri});
+/// Sección fija del inicio mientras haya una versión nueva: el aviso pequeño
+/// solo sale una vez.
+class UpdateSection extends StatelessWidget {
+  const UpdateSection({super.key, required this.uri});
 
   final Uri uri;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        onPressed: () async {
-          final messenger = ScaffoldMessenger.of(context);
-          if (await openDownload(uri)) return;
-          messenger.showSnackBar(const SnackBar(content: Text(_openFailure)));
-        },
-        icon: const Icon(Icons.system_update_rounded, size: 20),
-        label: const Text('Actualizar Core Visit Point'),
+    final colors = context.colors;
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.system_update_rounded, color: colors.brandInk),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Hay una versión nueva de Core Visit Point',
+                      style: TextStyle(
+                        color: colors.textStrong,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Instálala para tener los cambios más recientes.',
+                      style: TextStyle(
+                        color: colors.textSecondary,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              if (await openDownload(uri)) return;
+              messenger.showSnackBar(
+                const SnackBar(content: Text(_openFailure)),
+              );
+            },
+            child: const Text('Actualizar'),
+          ),
+        ],
       ),
     );
   }

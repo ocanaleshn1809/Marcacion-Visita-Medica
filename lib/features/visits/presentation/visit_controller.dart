@@ -132,11 +132,13 @@ class VisitController extends ChangeNotifier {
   /// Por qué ya no se puede completar la visita en curso desde la app.
   String? get completionBlock {
     final current = activeVisit;
-    if (current == null ||
-        _isReopened(current.visit) ||
-        limits.allowsHours(current.startedAt, now())) {
-      return null;
+    if (current == null || _isReopened(current.visit)) return null;
+    final started = current.startedAt.toLocal();
+    if (DateTime(started.year, started.month, started.day) != _currentDay()) {
+      return 'La visita se inició otro día y ya no se puede completar aquí. '
+          'Pide a tu coordinador que la reabra.';
     }
+    if (limits.allowsHours(started, now())) return null;
     return 'La marcación quedó fuera de tu horario de visitas '
         '(${limits.hoursLabel}). Completa la visita en Interactive Core o, si '
         'ya venció, pide a tu coordinador que la reabra.';
@@ -192,7 +194,6 @@ class VisitController extends ChangeNotifier {
       gateway.getVisits(accessToken: accessToken, start: start, end: end);
 
   Future<bool> startVisit(MedicalVisit visit) async {
-    // El servidor acepta iniciar visitas de otro día; la app no.
     if (activeVisit != null ||
         isCapturingLocation ||
         !visit.canStart ||
@@ -209,9 +210,10 @@ class VisitController extends ChangeNotifier {
     notifyListeners();
     try {
       final stored = await trackingStore.readPending(ownerId: userId);
-      final pending = stored?.visitId == visit.id
-          ? stored!
-          : await _createPending(visit);
+      final pending = await _createPending(
+        visit,
+        stored?.visitId == visit.id ? stored : null,
+      );
       final deviceIdentifier = await trackingStore.installationIdentifier();
       final session = await trackingGateway.startTracking(
         accessToken: accessToken,
@@ -270,9 +272,18 @@ class VisitController extends ChangeNotifier {
   Future<VisitSummary?> finishVisit(VisitEvaluation? evaluation) async {
     final current = activeVisit;
     if (current == null || isCapturingLocation) return null;
+    // El horario pudo terminar mientras se llenaba la evaluación.
+    if (evaluation != null) {
+      if (completionBlock case final reason?) {
+        errorMessage = reason;
+        notifyListeners();
+        return null;
+      }
+    }
     return _capturing('No fue posible finalizar la visita.', () async {
       final checkOut = await _checkOut(current);
       TrackingSession? session;
+      var closingComment = evaluation?.notes;
       try {
         if (evaluation == null) {
           session = await trackingGateway.finishTracking(
@@ -297,9 +308,12 @@ class VisitController extends ChangeNotifier {
       } on VisitException {
         session = await _closedAs(current, 'COMPLETED');
         if (session == null) rethrow;
+        // La cerró otro intento o Interactive Core: su comentario puede variar.
+        closingComment = null;
       }
       final summary = VisitSummary(
         visit: current.visit,
+        closingComment: closingComment,
         startedAt: session?.startedAt ?? current.startedAt,
         finishedAt: session?.finishedAt ?? checkOut.capturedAt,
         startLocation: session?.checkIn ?? current.startLocation,
@@ -416,12 +430,17 @@ class VisitController extends ChangeNotifier {
     }
   }
 
-  Future<PendingTrackingSession> _createPending(MedicalVisit visit) async {
+  /// Un reintento conserva los identificadores de [previous] para no duplicar
+  /// la marcación, pero toma la hora y la ubicación actuales.
+  Future<PendingTrackingSession> _createPending(
+    MedicalVisit visit,
+    PendingTrackingSession? previous,
+  ) async {
     final location = await locationGateway.currentLocation();
     final pending = PendingTrackingSession(
       visitId: visit.id,
-      sessionUuid: const Uuid().v4(),
-      checkInPointUuid: const Uuid().v4(),
+      sessionUuid: previous?.sessionUuid ?? const Uuid().v4(),
+      checkInPointUuid: previous?.checkInPointUuid ?? const Uuid().v4(),
       startedAt: now(),
       startLocation: location,
     );

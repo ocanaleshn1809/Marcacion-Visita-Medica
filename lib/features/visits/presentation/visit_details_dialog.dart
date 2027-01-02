@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/theme/flow_entrance.dart';
 import '../../../core/utils/format_dates.dart';
 import '../../../core/widgets/common.dart';
 import '../data/visit_api.dart';
@@ -88,29 +89,71 @@ class _VisitDetailsDialogState extends State<VisitDetailsDialog> {
                 DoctorChangeNotice(change, showAuthor: true),
                 const SizedBox(height: 10),
               ],
+              InsetPanel(
+                children: [
+                  InfoField(
+                    icon: Icons.monitor_heart_outlined,
+                    label: 'Estado',
+                    value: visit.status,
+                  ),
+                  if (details?.completionSource case final source?)
+                    InfoField(
+                      label: 'Completada desde',
+                      value: source.label,
+                      icon: source == CompletionSource.app
+                          ? Icons.smartphone_rounded
+                          : Icons.desktop_windows_outlined,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
               if (_loadError case final message?)
                 ErrorNotice(message: message, onAction: _retry)
               else if (details == null)
                 const LoadingLine('Cargando datos de contacto…')
               else
-                ..._contact(details),
+                FlowEntrance(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: _contact(details),
+                  ),
+                ),
               const SizedBox(height: 14),
               InsetPanel(
                 children: [
-                  InfoField(label: 'Estado', value: visit.status),
                   InfoField(
+                    icon: Icons.calendar_today_outlined,
                     label: 'Fecha',
                     value: visit.plannedStart == null
                         ? null
                         : formatFullWeekdayDate(visit.plannedStart!),
                   ),
-                  InfoField(label: 'Horario', value: plannedRange(visit)),
                   InfoField(
+                    icon: Icons.schedule_rounded,
+                    label: 'Horario',
+                    value: plannedRange(visit),
+                  ),
+                  InfoField(
+                    icon: Icons.medical_services_outlined,
                     label: 'Especialidad',
                     value: visit.specialtyName ?? details?.specialtyName,
                   ),
                 ],
               ),
+              if (details?.notes case final notes?) ...[
+                const SizedBox(height: 10),
+                InsetPanel(
+                  children: [
+                    InfoField(
+                      icon: Icons.sticky_note_2_outlined,
+                      label: visit.status.toLowerCase() == 'completada'
+                          ? 'Comentario de cierre'
+                          : 'Notas',
+                      value: notes,
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -128,21 +171,25 @@ class _VisitDetailsDialogState extends State<VisitDetailsDialog> {
     InsetPanel(
       children: [
         InfoField(
+          icon: Icons.call_outlined,
           label: 'Teléfono del médico',
           value: details.phone ?? 'Sin registrar',
           selectable: details.phone != null,
         ),
         InfoField(
+          icon: Icons.support_agent_rounded,
           label: details.secretaries.length > 1 ? 'Secretarias' : 'Secretaria',
           value: details.secretaries.isEmpty
               ? 'Sin registrar'
               : details.secretaries.join('\n'),
         ),
         InfoField(
+          icon: Icons.local_hospital_outlined,
           label: 'Clínica',
           value: details.clinicName ?? 'Sin registrar',
         ),
         InfoField(
+          icon: Icons.place_outlined,
           label: 'Dirección',
           value: details.clinicAddress ?? 'Sin registrar',
           selectable: details.clinicAddress != null,

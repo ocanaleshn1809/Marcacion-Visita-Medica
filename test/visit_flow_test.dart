@@ -237,19 +237,6 @@ void main() {
     expect(controller.activeVisit?.visit.id, pendingVisit.id);
   });
 
-  test('la nota de la app conserva la que ya tenía la visita', () {
-    expect(completionNotes(null), mobileCompletionNote);
-    expect(
-      completionNotes('Llevar muestras'),
-      'Llevar muestras\n$mobileCompletionNote',
-    );
-    final again = completionNotes('Llevar muestras');
-    expect(completionNotes(again), again);
-    final long = completionNotes('a' * 300);
-    expect(long.length, 300);
-    expect(long, endsWith(mobileCompletionNote));
-  });
-
   test('serializa la ubicación completa para tracking', () {
     const point = GeoPoint(
       latitude: 14.081527418245,
@@ -315,7 +302,7 @@ const evaluation = VisitEvaluation(
   eventId: 1,
   reasonId: 2,
   rating: 4,
-  notes: mobileCompletionNote,
+  notes: 'Pidió muestras',
 );
 
 MedicalVisit visitIn(int days, {int id = 152, String doctor = 'Ana López'}) {

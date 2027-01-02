@@ -292,9 +292,13 @@ class VisitSummary {
     required this.finishedAt,
     required this.startLocation,
     required this.endLocation,
+    this.closingComment,
   });
 
   final MedicalVisit visit;
+
+  /// Null si la visita ya estaba completada en Interactive Core.
+  final String? closingComment;
   final DateTime startedAt;
   final DateTime finishedAt;
   final GeoPoint startLocation;

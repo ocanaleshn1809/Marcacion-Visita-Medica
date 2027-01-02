@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/widgets/common.dart';
 import '../domain/work_plan.dart';
 
@@ -63,12 +64,18 @@ class WorkPlanCard extends StatelessWidget {
           if (goal != null) ...[
             const SizedBox(height: 10),
             ExcludeSemantics(
-              child: LinearProgressIndicator(
-                value: (done / goal).clamp(0, 1).toDouble(),
-                minHeight: 8,
-                borderRadius: BorderRadius.circular(4),
-                color: plan.isGoalReached ? colors.success : colors.brand,
-                backgroundColor: colors.border,
+              // Se llena al entrar y avanza al completar una visita.
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: (done / goal).clamp(0.0, 1.0)),
+                duration: AppMotion.of(context, AppMotion.brand),
+                curve: AppMotion.enter,
+                builder: (context, value, _) => LinearProgressIndicator(
+                  value: value,
+                  minHeight: 8,
+                  borderRadius: BorderRadius.circular(4),
+                  color: plan.isGoalReached ? colors.success : colors.brand,
+                  backgroundColor: colors.border,
+                ),
               ),
             ),
           ],
